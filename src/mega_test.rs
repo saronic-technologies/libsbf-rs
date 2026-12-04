@@ -1,11 +1,12 @@
 #[cfg(test)]
 mod tests {
     use crate::{
-        reader::SbfReader, AuxAntPositions, BDSNav, BaseVectorCart, BaseVectorGeod, ChannelStatus,
-        Comment, DiskStatus, EndOfAtt, EndOfPVT, ExtEvent, ExtEventINSNavCart, ExtEventINSNavGeod,
-        ExtSensorMeas, GLONav, INSNavCart, INSNavGeod, ImuSetup, MeasEpoch, MeasExtra, Messages,
-        NavCart, PVTCartesian, PVTGeodetic, PosCart, PosLocal, QualityInd, RFStatus,
-        ReceiverStatus, ReceiverTime, RxMessage, SatVisibility,
+        reader::SbfReader, AuxAntPositions, BDSAlm, BDSNav, BDSUtc, BaseVectorCart, BaseVectorGeod,
+        ChannelStatus, Comment, DiskStatus, EndOfAtt, EndOfPVT, ExtEvent, ExtEventINSNavCart,
+        ExtEventINSNavGeod, ExtSensorMeas, GALAlm, GEOAlm, GLOAlm, GLONav, GLOTime, GPSAlm,
+        INSNavCart, INSNavGeod, ImuSetup, MeasEpoch, MeasExtra, Messages, NavCart, PVTCartesian,
+        PVTGeodetic, PosCart, PosLocal, QualityInd, RFStatus, ReceiverStatus, ReceiverTime,
+        RxMessage, SatVisibility,
     };
     use binrw::{io::Cursor, BinRead, BinWrite};
     use std::collections::HashMap;
@@ -52,8 +53,10 @@ mod tests {
             "AttCovEuler",
             "AttEuler",
             "BaseVectorGeod",
+            "BDSAlm",
             "BDSIon",
             "BDSNav",
+            "BDSUtc",
             "ChannelStatus",
             "Commands",
             "Comment",
@@ -65,13 +68,18 @@ mod tests {
             "ExtSensorInfo",
             "ExtSensorMeas",
             "ExtSensorStatus",
+            "GALAlm",
             "GALGstGps",
             "GALIon",
             "GALNav",
             "GALUtc",
+            "GEOAlm",
             "GEONav",
             "GEORawL1",
+            "GLOAlm",
             "GLONav",
+            "GLOTime",
+            "GPSAlm",
             "GPSCNav",
             "GPSIon",
             "GPSNav",
@@ -135,6 +143,13 @@ mod tests {
         assert_eq!(message_counts.get("PosLocal").copied().unwrap_or(0), 1, "expected 1 PosLocal");
         assert_eq!(message_counts.get("GLONav").copied().unwrap_or(0), 10, "expected 10 GLONav");
         assert_eq!(message_counts.get("BDSNav").copied().unwrap_or(0), 13, "expected 13 BDSNav");
+        assert_eq!(message_counts.get("GPSAlm").copied().unwrap_or(0), 31, "expected 31 GPSAlm");
+        assert_eq!(message_counts.get("GALAlm").copied().unwrap_or(0), 27, "expected 27 GALAlm");
+        assert_eq!(message_counts.get("GLOAlm").copied().unwrap_or(0), 24, "expected 24 GLOAlm");
+        assert_eq!(message_counts.get("BDSAlm").copied().unwrap_or(0), 31, "expected 31 BDSAlm");
+        assert_eq!(message_counts.get("GEOAlm").copied().unwrap_or(0), 3, "expected 3 GEOAlm");
+        assert_eq!(message_counts.get("GLOTime").copied().unwrap_or(0), 1, "expected 1 GLOTime");
+        assert_eq!(message_counts.get("BDSUtc").copied().unwrap_or(0), 1, "expected 1 BDSUtc");
 
         println!("Mega test file validation passed!");
         println!("Total messages: {}", total_messages);
@@ -167,6 +182,13 @@ mod tests {
         let mut found_receiver_time = false;
         let mut found_comment = false;
         let mut found_meas_epoch = false;
+        let mut found_gps_alm = false;
+        let mut found_gal_alm = false;
+        let mut found_glo_alm = false;
+        let mut found_bds_alm = false;
+        let mut found_geo_alm = false;
+        let mut found_glo_time = false;
+        let mut found_bds_utc = false;
 
         for msg in sbf_reader.flatten() {
             match msg {
@@ -268,6 +290,136 @@ mod tests {
                     }
                     found_meas_epoch = true;
                 }
+                Messages::GPSAlm(alm) => {
+                    let wnc = alm.wnc.expect("GPSAlm should have WNc");
+                    assert!((1..=37).contains(&alm.prn), "GPS PRN should be 1-37");
+                    assert!(alm.t_oa < 604_800, "GPSAlm t_oa should be a time of week");
+                    assert_eq!(
+                        u16::from(alm.wn_a),
+                        wnc % 256,
+                        "GPSAlm WN_a should be WNc mod 256"
+                    );
+                    assert!(alm.e < 0.03, "GPS eccentricity should be small");
+                    assert!(
+                        alm.sqrt_a > 5100.0 && alm.sqrt_a < 5200.0,
+                        "GPS sqrt_a should be ~5153 (GPS orbit)"
+                    );
+                    found_gps_alm = true;
+                }
+                Messages::GALAlm(alm) => {
+                    let wnc = alm.wnc.expect("GALAlm should have WNc");
+                    assert!(
+                        (71..=106).contains(&alm.svid),
+                        "Galileo SVID should be 71-106"
+                    );
+                    assert!(
+                        (71..=106).contains(&alm.svid_a),
+                        "Galileo SVID_A should be 71-106"
+                    );
+                    assert!(alm.t_oa < 604_800, "GALAlm t_oa should be a time of week");
+                    assert_eq!(
+                        u16::from(alm.wn_a),
+                        wnc % 4,
+                        "GALAlm WN_a should be WNc mod 4"
+                    );
+                    assert!(alm.e < 0.03, "Galileo eccentricity should be small");
+                    assert!(
+                        alm.delta_sqrt_a.abs() < 1.0,
+                        "Galileo delta sqrt_a should be close to 0 (nominal orbit)"
+                    );
+                    found_gal_alm = true;
+                }
+                Messages::GLOAlm(alm) => {
+                    let wnc = alm.wnc.expect("GLOAlm should have WNc");
+                    assert!(
+                        (38..=61).contains(&alm.svid),
+                        "GLONASS SVID should be 38-61"
+                    );
+                    assert!(
+                        (-7..=6).contains(&alm.frequency_number()),
+                        "GLONASS frequency number should be -7 to 6"
+                    );
+                    assert!(alm.t_oa < 604_800, "GLOAlm t_oa should be a time of week");
+                    assert_eq!(
+                        u16::from(alm.wn_a),
+                        wnc % 256,
+                        "GLOAlm WN_a should be WNc mod 256"
+                    );
+                    assert!(alm.epsilon < 0.03, "GLONASS eccentricity should be small");
+                    assert!(
+                        alm.delta_t.abs() < 3600.0,
+                        "GLONASS draconian period correction should be within an hour"
+                    );
+                    assert!(
+                        (1..=1461).contains(&alm.n),
+                        "GLOAlm N should be a day of a four-year interval"
+                    );
+                    found_glo_alm = true;
+                }
+                Messages::BDSAlm(alm) => {
+                    let wnc = alm.wnc.expect("BDSAlm should have WNc");
+                    assert!(
+                        (141..=180).contains(&alm.prn) || (223..=245).contains(&alm.prn),
+                        "BeiDou PRN should be 141-180 or 223-245"
+                    );
+                    assert!(alm.t_oa < 604_800, "BDSAlm t_oa should be a time of week");
+                    // BeiDou weeks start 1356 weeks after GPS weeks.
+                    assert_eq!(
+                        u16::from(alm.wn_a),
+                        (wnc - 1356) % 256,
+                        "BDSAlm WN_a should be the BeiDou week mod 256"
+                    );
+                    assert!(alm.e < 0.03, "BeiDou eccentricity should be small");
+                    assert!(
+                        alm.sqrt_a > 5200.0 && alm.sqrt_a < 6600.0,
+                        "BeiDou sqrt_a should be ~5282 (MEO) or ~6493 (GEO/IGSO)"
+                    );
+                    found_bds_alm = true;
+                }
+                Messages::GEOAlm(alm) => {
+                    let tow = alm.tow.expect("GEOAlm should have TOW");
+                    let wnc = alm.wnc.expect("GEOAlm should have WNc");
+                    assert!((120..=158).contains(&alm.prn), "SBAS PRN should be 120-158");
+                    let radius = (alm.xg * alm.xg + alm.yg * alm.yg + alm.zg * alm.zg).sqrt();
+                    assert!(
+                        (radius - 42_164e3).abs() < 100e3,
+                        "GEO satellite should be ~42164 km from the Earth's center"
+                    );
+                    let gps_seconds = u64::from(wnc) * 604_800 + u64::from(tow / 1000);
+                    assert!(
+                        u64::from(alm.t_0).abs_diff(gps_seconds) < 128,
+                        "GEOAlm t_0 should be close to the block's own time"
+                    );
+                    found_geo_alm = true;
+                }
+                Messages::GLOTime(time) => {
+                    assert!(time.tow.is_some(), "GLOTime should have TOW");
+                    assert!(
+                        (38..=61).contains(&time.svid),
+                        "GLONASS SVID should be 38-61"
+                    );
+                    // The 2024-2027 interval is the eighth since 1996.
+                    assert_eq!(time.n_4, 8, "GLOTime N_4 should be 8 in 2025");
+                    assert!(
+                        (1..=1461).contains(&time.n),
+                        "GLOTime N should be a day of a four-year interval"
+                    );
+                    assert!(
+                        time.tau_gps.abs() < 1e-3,
+                        "GLONASS-GPS fractional offset should be small"
+                    );
+                    found_glo_time = true;
+                }
+                Messages::BDSUtc(utc) => {
+                    assert!(utc.tow.is_some(), "BDSUtc should have TOW");
+                    assert!(
+                        (141..=180).contains(&utc.prn) || (223..=245).contains(&utc.prn),
+                        "BeiDou PRN should be 141-180 or 223-245"
+                    );
+                    assert_eq!(utc.del_t_ls, 4, "BDT-UTC should be 4 leap seconds");
+                    assert!(utc.a_0.abs() < 1e-6, "BDT-UTC A_0 should be small");
+                    found_bds_utc = true;
+                }
                 _ => {}
             }
         }
@@ -281,6 +433,13 @@ mod tests {
         assert!(found_receiver_time, "Should find ReceiverTime message");
         assert!(found_comment, "Should find Comment message");
         assert!(found_meas_epoch, "Should find MeasEpoch message");
+        assert!(found_gps_alm, "Should find GPSAlm message");
+        assert!(found_gal_alm, "Should find GALAlm message");
+        assert!(found_glo_alm, "Should find GLOAlm message");
+        assert!(found_bds_alm, "Should find BDSAlm message");
+        assert!(found_geo_alm, "Should find GEOAlm message");
+        assert!(found_glo_time, "Should find GLOTime message");
+        assert!(found_bds_utc, "Should find BDSUtc message");
     }
 
     /// Reads every binrw block from the mega file, writes it back, and checks the
@@ -328,7 +487,9 @@ mod tests {
             let body = &data[i + 8..i + length];
             match block {
                 4000 => round_trip::<MeasExtra>(body, block, &mut round_tripped),
+                4003 => round_trip::<GALAlm>(body, block, &mut round_tripped),
                 4004 => round_trip::<GLONav>(body, block, &mut round_tripped),
+                4005 => round_trip::<GLOAlm>(body, block, &mut round_tripped),
                 4006 => round_trip::<PVTCartesian>(body, block, &mut round_tripped),
                 4007 => round_trip::<PVTGeodetic>(body, block, &mut round_tripped),
                 4012 => round_trip::<SatVisibility>(body, block, &mut round_tripped),
@@ -336,6 +497,7 @@ mod tests {
                 4014 => round_trip::<ReceiverStatus>(body, block, &mut round_tripped),
                 4027 => round_trip::<MeasEpoch>(body, block, &mut round_tripped),
                 4028 => round_trip::<BaseVectorGeod>(body, block, &mut round_tripped),
+                4036 => round_trip::<GLOTime>(body, block, &mut round_tripped),
                 4043 => round_trip::<BaseVectorCart>(body, block, &mut round_tripped),
                 4044 => round_trip::<PosCart>(body, block, &mut round_tripped),
                 4050 => round_trip::<ExtSensorMeas>(body, block, &mut round_tripped),
@@ -345,12 +507,16 @@ mod tests {
                 4082 => round_trip::<QualityInd>(body, block, &mut round_tripped),
                 4092 => round_trip::<RFStatus>(body, block, &mut round_tripped),
                 4103 => round_trip::<RxMessage>(body, block, &mut round_tripped),
+                4119 => round_trip::<BDSAlm>(body, block, &mut round_tripped),
+                4121 => round_trip::<BDSUtc>(body, block, &mut round_tripped),
                 4224 => round_trip::<ImuSetup>(body, block, &mut round_tripped),
                 4225 => round_trip::<INSNavCart>(body, block, &mut round_tripped),
                 4226 => round_trip::<INSNavGeod>(body, block, &mut round_tripped),
                 4229 => round_trip::<ExtEventINSNavCart>(body, block, &mut round_tripped),
                 4230 => round_trip::<ExtEventINSNavGeod>(body, block, &mut round_tripped),
                 4272 => round_trip::<NavCart>(body, block, &mut round_tripped),
+                5892 => round_trip::<GPSAlm>(body, block, &mut round_tripped),
+                5897 => round_trip::<GEOAlm>(body, block, &mut round_tripped),
                 5914 => round_trip::<ReceiverTime>(body, block, &mut round_tripped),
                 5921 => round_trip::<EndOfPVT>(body, block, &mut round_tripped),
                 5924 => round_trip::<ExtEvent>(body, block, &mut round_tripped),
