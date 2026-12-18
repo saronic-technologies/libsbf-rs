@@ -58,7 +58,9 @@ pub use messages::{
 };
 
 // Re-export datagram parser
-pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD};
+pub use parser::{
+    parse_datagram, parse_datagram_all, DatagramError, DatagramMessages, MAX_UDP_PAYLOAD,
+};
 
 #[binrw]
 #[derive(Debug)]

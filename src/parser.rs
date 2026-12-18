@@ -166,9 +166,11 @@ impl SbfParser {
 
 /// Parse a single SBF message from a datagram buffer.
 ///
-/// This is designed for UDP datagrams where each packet contains exactly one
-/// complete SBF message. Unlike [`SbfParser`] which handles streaming data,
-/// this function expects the sync sequence to be at the start of the buffer.
+/// This is designed for UDP datagrams. Unlike [`SbfParser`] which handles
+/// streaming data, this function expects the sync sequence to be at the start
+/// of the buffer. Only the first message is returned and any bytes after it are
+/// ignored; use [`parse_datagram_all`] when a receiver packs several messages
+/// into one datagram.
 ///
 /// # Example
 ///
@@ -188,58 +190,148 @@ impl SbfParser {
 /// }
 /// ```
 pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, DatagramError> {
+    parse_datagram_block(datagram).0
+}
+
+/// Parse the message at the start of `datagram`.
+///
+/// Returns the parse result together with the message's total length when
+/// that length can be trusted, i.e. when the header was valid, the whole
+/// message was present and its CRC matched. Callers use the length to step
+/// to the next message in the datagram.
+fn parse_datagram_block(
+    datagram: &[u8],
+) -> (core::result::Result<Messages, DatagramError>, Option<usize>) {
     const MIN_MESSAGE_SIZE: usize = 8; // 2 sync + 2 crc + 2 block_id + 2 length
 
     if datagram.len() < MIN_MESSAGE_SIZE {
-        return Err(DatagramError::Incomplete);
+        return (Err(DatagramError::Incomplete), None);
     }
 
     // Expect sync at start for datagrams
     if &datagram[0..2] != b"$@" {
-        return Err(DatagramError::NoSync);
+        return (Err(DatagramError::NoSync), None);
     }
 
     // Parse header
     let header_slice = &datagram[2..8];
-    let h = Header::read_le(&mut Cursor::new(header_slice))
-        .map_err(|_| DatagramError::InvalidHeader)?;
+    let Ok(h) = Header::read_le(&mut Cursor::new(header_slice)) else {
+        return (Err(DatagramError::InvalidHeader), None);
+    };
 
     if h.length % 4 != 0 || h.length < 8 {
-        return Err(DatagramError::InvalidHeader);
+        return (Err(DatagramError::InvalidHeader), None);
     }
 
     if h.length as usize > MAX_UDP_PAYLOAD {
-        return Err(DatagramError::ExceedsMaxUdpPayload(h.length));
+        return (Err(DatagramError::ExceedsMaxUdpPayload(h.length)), None);
     }
 
     // Check we have the full message
     let total_len = h.length as usize;
     if datagram.len() < total_len {
-        return Err(DatagramError::Incomplete);
+        return (Err(DatagramError::Incomplete), None);
     }
 
     // Validate CRC (covers block_id + length + payload)
     let crc_data = &datagram[4..total_len];
     let calculated_crc = State::<XMODEM>::calculate(crc_data);
     if h.crc != calculated_crc {
-        return Err(DatagramError::InvalidCrc);
+        // The length field is covered by the CRC, so it can't be trusted either.
+        return (Err(DatagramError::InvalidCrc), None);
     }
 
     let msg_kind = h.block_id.message_type();
     if let MessageKind::Unsupported = msg_kind {
-        return Ok(Messages::Unsupported(h.block_id.block_number()));
+        return (
+            Ok(Messages::Unsupported(h.block_id.block_number())),
+            Some(total_len),
+        );
     }
 
     // Parse payload
     let payload = &datagram[8..total_len];
-    let msg = Messages::parse_body(msg_kind, payload).map_err(|_| DatagramError::InvalidPayload)?;
+    let msg = Messages::parse_body(msg_kind, payload).map_err(|_| DatagramError::InvalidPayload);
 
-    Ok(msg)
+    // The CRC matched, so the length is good even if the payload didn't parse.
+    (msg, Some(total_len))
 }
+
+/// Parse every SBF message in a datagram buffer.
+///
+/// Receivers often pack several SBF messages back to back into one UDP
+/// datagram. This returns an iterator that yields each of them in order, using
+/// the same rules as [`parse_datagram`]: the buffer must start with the sync
+/// sequence, and each following message must start right where the previous
+/// one ended.
+///
+/// The iterator stops once the buffer is used up. If a message can't be
+/// framed (missing sync, bad header, CRC mismatch, or a truncated message) the
+/// error is yielded once and the iterator then ends, because there is no
+/// trusted length to find the next message. A message whose CRC matches but
+/// whose payload fails to parse yields [`DatagramError::InvalidPayload`] and
+/// iteration continues with the next message. No allocation is needed, so this
+/// works without the `std` feature.
+///
+/// # Example
+///
+/// ```no_run
+/// use libsbf::parse_datagram_all;
+/// use std::net::UdpSocket;
+///
+/// let socket = UdpSocket::bind("0.0.0.0:28785").unwrap();
+/// let mut buf = [0u8; 65535];
+///
+/// loop {
+///     let (len, _src) = socket.recv_from(&mut buf).unwrap();
+///     for result in parse_datagram_all(&buf[..len]) {
+///         match result {
+///             Ok(msg) => println!("{:?}", msg),
+///             Err(e) => eprintln!("Parse error: {:?}", e),
+///         }
+///     }
+/// }
+/// ```
+#[must_use]
+pub fn parse_datagram_all(datagram: &[u8]) -> DatagramMessages<'_> {
+    DatagramMessages {
+        datagram,
+        offset: 0,
+        done: false,
+    }
+}
+
+/// Iterator over the SBF messages in one datagram, created by
+/// [`parse_datagram_all`].
+#[derive(Debug, Clone)]
+pub struct DatagramMessages<'a> {
+    datagram: &'a [u8],
+    offset: usize,
+    done: bool,
+}
+
+impl Iterator for DatagramMessages<'_> {
+    type Item = core::result::Result<Messages, DatagramError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done || self.offset >= self.datagram.len() {
+            return None;
+        }
+
+        let (result, len) = parse_datagram_block(&self.datagram[self.offset..]);
+        match len {
+            Some(len) => self.offset += len,
+            None => self.done = true,
+        }
+        Some(result)
+    }
+}
+
+impl core::iter::FusedIterator for DatagramMessages<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_datagram, DatagramError, SbfParser};
+    use super::{parse_datagram, parse_datagram_all, DatagramError, SbfParser};
     use crate::{Messages, QualityInd, QualityIndicator, DOP};
     use alloc::vec::Vec;
     use crc16::{State, XMODEM};
@@ -592,6 +684,173 @@ mod tests {
         assert!(matches!(result, Err(DatagramError::InvalidCrc)));
     }
 
+    #[test]
+    fn test_parse_datagram_all_multiple_messages() {
+        let kinds = [TestMsg::QualityInd, TestMsg::Dop, TestMsg::ReceiverSetup];
+        let mut datagram = Vec::new();
+        for k in &kinds {
+            datagram.extend_from_slice(&k.bytes());
+        }
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), kinds.len());
+        for (expected, actual) in kinds.iter().zip(parsed.iter()) {
+            match actual {
+                Ok(m) => assert!(expected.matches(m), "expected {expected:?}, got {m:?}"),
+                Err(e) => panic!("expected {expected:?}, got error {e:?}"),
+            }
+        }
+
+        // parse_datagram still returns only the first message.
+        assert!(matches!(
+            parse_datagram(&datagram),
+            Ok(Messages::QualityInd(_))
+        ));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_single_message_matches_parse_datagram() {
+        let datagram = TestMsg::QualityInd.bytes();
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            format!("{:?}", parsed[0]),
+            format!("{:?}", parse_datagram(&datagram))
+        );
+    }
+
+    #[test]
+    fn test_parse_datagram_all_empty() {
+        assert_eq!(parse_datagram_all(&[]).count(), 0);
+    }
+
+    #[test]
+    fn test_parse_datagram_all_stops_after_bad_crc() {
+        let first = TestMsg::QualityInd.bytes();
+        let mut second = TestMsg::Dop.bytes();
+        second[2] ^= 0xFF; // corrupt the CRC
+        let third = TestMsg::QualityInd.bytes();
+
+        let mut datagram = Vec::new();
+        datagram.extend_from_slice(&first);
+        datagram.extend_from_slice(&second);
+        datagram.extend_from_slice(&third);
+
+        let mut it = parse_datagram_all(&datagram);
+        assert!(matches!(it.next(), Some(Ok(Messages::QualityInd(_)))));
+        assert!(matches!(it.next(), Some(Err(DatagramError::InvalidCrc))));
+        assert!(it.next().is_none());
+        assert!(it.next().is_none());
+    }
+
+    #[test]
+    fn test_parse_datagram_all_truncated_last_message() {
+        let mut datagram = TestMsg::QualityInd.bytes();
+        let second = TestMsg::Dop.bytes();
+        datagram.extend_from_slice(&second[..second.len() - 4]);
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], Ok(Messages::QualityInd(_))));
+        assert!(matches!(parsed[1], Err(DatagramError::Incomplete)));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_trailing_bytes_without_sync() {
+        let mut datagram = TestMsg::QualityInd.bytes();
+        datagram.extend_from_slice(&[0u8; 12]);
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], Ok(Messages::QualityInd(_))));
+        assert!(matches!(parsed[1], Err(DatagramError::NoSync)));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_continues_after_invalid_payload() {
+        // A QualityInd block with a valid CRC but a payload too short to parse.
+        let bad_payload = build_sbf_message(4082, &[0u8; 4]);
+        assert!(matches!(
+            parse_datagram(&bad_payload),
+            Err(DatagramError::InvalidPayload)
+        ));
+
+        let mut datagram = bad_payload;
+        datagram.extend_from_slice(&TestMsg::Dop.bytes());
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], Err(DatagramError::InvalidPayload)));
+        assert!(matches!(parsed[1], Ok(Messages::DOP(_))));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_unsupported_block_is_skipped_over() {
+        let mut datagram = build_sbf_message(1000, &[0u8; 8]);
+        datagram.extend_from_slice(&TestMsg::QualityInd.bytes());
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], Ok(Messages::Unsupported(1000))));
+        assert!(matches!(parsed[1], Ok(Messages::QualityInd(_))));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_minimum_length_block() {
+        // A block with an empty payload has length 8, the smallest allowed.
+        let mut datagram = build_sbf_message(1000, &[]);
+        datagram.extend_from_slice(&TestMsg::QualityInd.bytes());
+
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[0], Ok(Messages::Unsupported(1000))));
+        assert!(matches!(parsed[1], Ok(Messages::QualityInd(_))));
+    }
+
+    #[test]
+    fn test_parse_datagram_all_short_tail_is_incomplete() {
+        for extra in 1..8 {
+            let mut datagram = TestMsg::QualityInd.bytes();
+            datagram.extend_from_slice(&b"$@\x00\x00\x00\x00\x00"[..extra]);
+
+            let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+            assert_eq!(parsed.len(), 2, "tail of {extra} bytes");
+            assert!(matches!(parsed[0], Ok(Messages::QualityInd(_))));
+            assert!(
+                matches!(parsed[1], Err(DatagramError::Incomplete)),
+                "tail of {extra} bytes gave {:?}",
+                parsed[1]
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_datagram_all_bad_length_mid_datagram() {
+        let first = TestMsg::QualityInd.bytes();
+
+        // Length not a multiple of 4.
+        let mut bad_len = TestMsg::Dop.bytes();
+        bad_len[6] = bad_len[6].wrapping_add(1);
+        let mut datagram = first.clone();
+        datagram.extend_from_slice(&bad_len);
+        datagram.extend_from_slice(&first);
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(parsed[1], Err(DatagramError::InvalidHeader)));
+
+        // Length past the UDP payload limit.
+        let mut too_long = TestMsg::Dop.bytes();
+        too_long[6..8].copy_from_slice(&65528u16.to_le_bytes());
+        let mut datagram = first.clone();
+        datagram.extend_from_slice(&too_long);
+        let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(
+            parsed[1],
+            Err(DatagramError::ExceedsMaxUdpPayload(65528))
+        ));
+    }
+
     proptest! {
 
         #[test]
@@ -708,6 +967,66 @@ mod tests {
                     expected,
                     actual
                 );
+            }
+        }
+
+        /// Pack a random sequence of valid messages into one datagram and
+        /// assert parse_datagram_all yields exactly those messages, in order.
+        #[test]
+        fn test_parse_datagram_all_random_messages(
+            kinds in proptest::collection::vec(TestMsg::strategy(), 1..16),
+        ) {
+            let mut datagram = Vec::new();
+            for k in &kinds {
+                datagram.extend_from_slice(&k.bytes());
+            }
+
+            let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+            prop_assert_eq!(parsed.len(), kinds.len());
+            for (expected, actual) in kinds.iter().zip(parsed.iter()) {
+                match actual {
+                    Ok(m) => prop_assert!(
+                        expected.matches(m),
+                        "expected {:?}, got {:?}",
+                        expected,
+                        m
+                    ),
+                    Err(e) => prop_assert!(false, "expected {:?}, got error {:?}", expected, e),
+                }
+            }
+        }
+
+        /// Corrupt one byte of a datagram of valid messages. Every message
+        /// that ends before the corrupted byte is still returned intact, and
+        /// nothing is returned after a framing error.
+        #[test]
+        fn test_parse_datagram_all_one_corrupted_byte(
+            kinds in proptest::collection::vec(TestMsg::strategy(), 1..8),
+            pos in any::<prop::sample::Index>(),
+            flip in 1u8..=255,
+        ) {
+            let mut datagram = Vec::new();
+            let mut ends = Vec::new();
+            for k in &kinds {
+                datagram.extend_from_slice(&k.bytes());
+                ends.push(datagram.len());
+            }
+            let pos = pos.index(datagram.len());
+            datagram[pos] ^= flip;
+
+            let parsed: Vec<_> = parse_datagram_all(&datagram).collect();
+            let intact = ends.iter().filter(|&&end| end <= pos).count();
+            prop_assert!(parsed.len() >= intact);
+            for (expected, actual) in kinds.iter().zip(parsed.iter()).take(intact) {
+                match actual {
+                    Ok(m) => prop_assert!(expected.matches(m), "expected {:?}, got {:?}", expected, m),
+                    Err(e) => prop_assert!(false, "expected {:?}, got error {:?}", expected, e),
+                }
+            }
+            if let Some(i) = parsed.iter().position(|r| {
+                matches!(r, Err(e) if *e != DatagramError::InvalidPayload)
+            }) {
+                prop_assert_eq!(i, parsed.len() - 1, "items after a framing error");
             }
         }
     }
