@@ -1,10 +1,10 @@
 use crate::util::{
     binrw::{map_u2, map_u4, unmap_u2, unmap_u4},
-    fields::{list_length, FieldError},
+    fields::{list_length, padding_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
-use core::fmt;
+use core::{fmt, mem::size_of};
 use num_enum::{FromPrimitive, IntoPrimitive};
 
 // Indicator value the receiver reports when the quality is unknown.
@@ -103,8 +103,8 @@ impl QualityInd {
     /// block after the last entry.
     pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
         self.n = list_length("n", &self.indicators)?;
-        // The fields before the 2-byte indicators are aligned, so only an odd count needs padding.
-        self._padding.resize(self.indicators.len() % 2 * 2, 0);
+        self._padding
+            .resize(padding_length(self.indicators.len() * size_of::<u16>()), 0);
         Ok(())
     }
 }

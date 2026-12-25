@@ -3,7 +3,7 @@ use crate::util::{
         map_f8, map_u1, map_u1_enum_opt, map_u2, map_u4, unmap_f8, unmap_u1, unmap_u1_enum_opt,
         unmap_u2, unmap_u4, unwrap_subblocks, wrap_subblocks,
     },
-    fields::{list_length, sub_block_length, FieldError},
+    fields::{list_length, padding_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -75,10 +75,15 @@ pub struct AuxAntPositions {
 
 impl AuxAntPositions {
     /// Set `n` to the number of entries in `aux_ant_positions`, and increase `sb_length` if it
-    /// is too small to hold the largest entry.
+    /// is too small to hold the largest entry. Resize the padding to align the block after the
+    /// last entry.
     pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
         self.n = list_length("n", &self.aux_ant_positions)?;
         self.sb_length = sub_block_length("sb_length", self.sb_length, &self.aux_ant_positions)?;
+        self._padding.resize(
+            padding_length(self.aux_ant_positions.len() * usize::from(self.sb_length)),
+            0,
+        );
         Ok(())
     }
 

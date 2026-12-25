@@ -98,7 +98,7 @@ mod tests {
         parse_datagram, reader::SbfReader, AttEuler, AttitudeMode, BaselineError, Comment,
         ExtEventINSNavCart, ExtEventINSNavGeod, ExtSensorMeas, ExtSensorMeasSet, FieldError,
         INSNavCart, INSNavGeod, MeasEpochChannelType1, MeasEpochObsInfo, MeasExtra, Messages,
-        QualityInd, RawAttitudeError, RxMessage, SatVisibility, MAX_UDP_PAYLOAD_IPV4, SYNC,
+        RawAttitudeError, RxMessage, SatVisibility, MAX_UDP_PAYLOAD_IPV4, SYNC,
     };
     use binrw::{io::Cursor, BinRead};
     use std::{
@@ -276,16 +276,44 @@ mod tests {
     }
 
     #[test]
-    fn quality_ind_padding_follows_the_indicators() {
-        // The message starts with far more padding than the block needs.
-        let mut message = Messages::QualityInd(zeroed::<QualityInd>());
-        for (count, length) in [(1, 20), (2, 20), (3, 24)] {
-            if let Messages::QualityInd(m) = &mut message {
-                m.indicators = vec![zeroed(); count];
+    fn padding_follows_the_list() {
+        // The messages start with far more padding than their blocks need.
+        let mut messages = [
+            Messages::AuxAntPositions(zeroed()),
+            Messages::QualityInd(zeroed()),
+            Messages::ReceiverStatus(zeroed()),
+            Messages::RFStatus(zeroed()),
+        ];
+        for count in 1..=3 {
+            for message in &mut messages {
+                // Each sub-block length is one more than the sub-block needs.
+                let unpadded_length = match message {
+                    Messages::AuxAntPositions(m) => {
+                        m.aux_ant_positions = vec![zeroed(); count];
+                        m.sb_length = 53;
+                        16 + 53 * count
+                    }
+                    Messages::QualityInd(m) => {
+                        m.indicators = vec![zeroed(); count];
+                        16 + 2 * count
+                    }
+                    Messages::ReceiverStatus(m) => {
+                        m.agc_state = vec![zeroed(); count];
+                        m.sb_length = 5;
+                        32 + 5 * count
+                    }
+                    Messages::RFStatus(m) => {
+                        m.bands = vec![zeroed(); count];
+                        m.sb_length = 9;
+                        20 + 9 * count
+                    }
+                    _ => unreachable!(),
+                };
+                message.update_fields().unwrap();
+                let block = write_block(message).unwrap();
+                assert_eq!(block.len(), unpadded_length.next_multiple_of(4));
+                assert_survives_a_rewrite(message);
             }
-            message.update_fields().unwrap();
-            assert_eq!(write_block(&message).unwrap().len(), length);
-            assert_survives_a_rewrite(&message);
         }
     }
 

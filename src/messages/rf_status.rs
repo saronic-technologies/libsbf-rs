@@ -3,7 +3,7 @@ use crate::util::{
         map_i1_zero, map_u2, map_u4, unmap_i1_zero, unmap_u2, unmap_u4, unwrap_subblocks,
         wrap_subblocks,
     },
-    fields::{list_length, sub_block_length, FieldError},
+    fields::{list_length, padding_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -91,10 +91,15 @@ pub struct RFStatus {
 
 impl RFStatus {
     /// Set `n` to the number of entries in `bands`, and increase `sb_length` if it is too
-    /// small to hold the largest entry.
+    /// small to hold the largest entry. Resize the padding to align the block after the last
+    /// entry.
     pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
         self.n = list_length("n", &self.bands)?;
         self.sb_length = sub_block_length("sb_length", self.sb_length, &self.bands)?;
+        self._padding.resize(
+            padding_length(self.bands.len() * usize::from(self.sb_length)),
+            0,
+        );
         Ok(())
     }
 

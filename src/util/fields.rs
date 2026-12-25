@@ -1,5 +1,6 @@
 //! Values of the fields that describe the rest of a message, such as `n` and `sb_length`.
 
+use crate::BLOCK_ALIGNMENT;
 use alloc::vec::Vec;
 use binrw::{io::Cursor, BinWrite};
 
@@ -31,6 +32,12 @@ pub(crate) fn list_length<N: TryFrom<usize>, T>(
         field,
         value: list.len(),
     })
+}
+
+/// The number of padding bytes that align a block after a list of `list_length` bytes, given
+/// that the fields before the list are aligned.
+pub(crate) fn padding_length(list_length: usize) -> usize {
+    list_length.next_multiple_of(BLOCK_ALIGNMENT) - list_length
 }
 
 /// The smallest sub-block length that is at least `current` and fits every sub-block. A
