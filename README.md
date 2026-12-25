@@ -11,7 +11,8 @@ blocks back to back, as a receiver sends them in a single UDP datagram:
 ```rust
 use libsbf::{write_frame, EndOfMeas, EndOfPVT, Messages};
 
-let (tow, wnc) = (Some(100_000), Some(2300));
+let tow = Some(100_000);
+let wnc = Some(2300);
 let frame = write_frame(&[
     Messages::EndOfMeas(EndOfMeas { tow, wnc, padding: vec![] }),
     Messages::EndOfPVT(EndOfPVT { tow, wnc, padding: vec![] }),

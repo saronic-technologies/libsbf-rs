@@ -368,13 +368,15 @@ pub enum ArpOffset {
 pub struct PppInfo(u16);
 
 impl PppInfo {
+    const MAX_SEED_AGE: u16 = 4091;
     const SEED_AGE_MASK: u16 = 0x0FFF;
     const SEED_TYPE_SHIFT: u32 = 13;
 
-    /// Pack the seed age in seconds into bits 0-11 and the seed type into bits 13-15.
+    /// Pack the seed age in seconds, clipped to 4091, into bits 0-11 and the seed type into
+    /// bits 13-15.
     pub fn new(seed_age: u16, seed_type: PppSeedType) -> Self {
         let seed_type = u16::from(u8::from(seed_type)) << Self::SEED_TYPE_SHIFT;
-        Self(seed_age & Self::SEED_AGE_MASK | seed_type)
+        Self(seed_age.min(Self::MAX_SEED_AGE) | seed_type)
     }
 
     /// Age of the last PPP seed in seconds, clipped to 4091. Ignore when the
@@ -878,7 +880,7 @@ mod tests {
         assert_eq!(info.wa_corr_flags(), WACorrFlags::IONO);
         assert_eq!(info.diff_corr_type(), DiffCorrType::VirtualBase);
 
-        let info = PppInfo::new(4091, PppSeedType::RtkFixed);
+        let info = PppInfo::new(4096, PppSeedType::RtkFixed);
         assert_eq!(info.seed_age(), 4091);
         assert!(matches!(info.seed_type(), PppSeedType::RtkFixed));
 

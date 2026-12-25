@@ -173,10 +173,8 @@ mod tests {
 
     #[test]
     fn a_packed_quality_unpacks_to_its_parts() {
-        let (horizontal, vertical) = (
-            RtcmDatumQuality::Mt1021Below21Mm,
-            RtcmDatumQuality::Mt1023Above501Mm,
-        );
+        let horizontal = RtcmDatumQuality::Mt1021Below21Mm;
+        let vertical = RtcmDatumQuality::Mt1021Above5001Mm;
         let quality = RawRtcmDatumQuality::new(horizontal, vertical);
         assert_eq!(quality.horizontal(), horizontal);
         assert_eq!(quality.vertical(), vertical);
