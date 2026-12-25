@@ -16,10 +16,18 @@ pub enum Error {
     BinRWError(binrw::Error),
 }
 
-/// Maximum SBF message size that fits in a single UDP datagram.
-/// UDP datagram max = 65535 bytes, minus 8-byte UDP header = 65527 byte payload.
+/// Size in bytes of the UDP header, which the UDP length field includes.
+const UDP_HEADER_LENGTH: usize = 8;
+
+/// Size in bytes of an IPv4 header without options, which the IPv4 length field includes.
+const IPV4_HEADER_LENGTH: usize = 20;
+
+/// Maximum SBF message size that fits in a single UDP datagram over IPv6.
 /// SBF messages (including their 8-byte header) must fit within this.
-pub const MAX_UDP_PAYLOAD: usize = 65527;
+pub const MAX_UDP_PAYLOAD_IPV6: usize = u16::MAX as usize - UDP_HEADER_LENGTH;
+
+/// Maximum payload of a single UDP datagram over IPv4.
+pub const MAX_UDP_PAYLOAD_IPV4: usize = MAX_UDP_PAYLOAD_IPV6 - IPV4_HEADER_LENGTH;
 
 /// Offset in a block of the first byte covered by the CRC, which follows the sync and
 /// the CRC itself.
@@ -107,7 +115,7 @@ fn parse_message(input: &[u8]) -> Result<Messages> {
         ));
     }
 
-    let res = Messages::parse_body(msg_kind, &block[HEADER_LENGTH..])
+    let res = Messages::parse_body(&h.block_id, &block[HEADER_LENGTH..])
         .map_err(|_| ParseError::InvalidPayload)?;
 
     Ok((res, sync_index + length))
@@ -204,7 +212,7 @@ pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, Datagra
         return Err(DatagramError::InvalidHeader);
     }
 
-    if length > MAX_UDP_PAYLOAD {
+    if length > MAX_UDP_PAYLOAD_IPV6 {
         return Err(DatagramError::ExceedsMaxUdpPayload(h.length));
     }
 
@@ -227,14 +235,15 @@ pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, Datagra
 
     // Parse payload
     let payload = &datagram[HEADER_LENGTH..length];
-    let msg = Messages::parse_body(msg_kind, payload).map_err(|_| DatagramError::InvalidPayload)?;
+    let msg =
+        Messages::parse_body(&h.block_id, payload).map_err(|_| DatagramError::InvalidPayload)?;
 
     Ok(msg)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_datagram, DatagramError, SbfParser};
+    use super::{parse_datagram, DatagramError, SbfParser, MAX_UDP_PAYLOAD_IPV6};
     use crate::{Messages, QualityInd, QualityIndicator, DOP};
     use alloc::vec::Vec;
     use crc16::{State, XMODEM};
@@ -529,19 +538,21 @@ mod tests {
 
     #[test]
     fn test_parse_datagram_exceeds_max_udp() {
-        // Craft a header with length > MAX_UDP_PAYLOAD (65527)
+        // Craft a header with length > MAX_UDP_PAYLOAD_IPV6
         // Length field is at bytes 6-7 (little endian)
-        let length: u16 = 65528; // Just over the limit
+        let length = MAX_UDP_PAYLOAD_IPV6 + 1;
         let block_id: u16 = 4082; // QualityInd
 
         let mut datagram = Vec::new();
         datagram.extend_from_slice(b"$@"); // sync
         datagram.extend_from_slice(&[0x00, 0x00]); // CRC (doesn't matter, length check comes first)
         datagram.extend_from_slice(&block_id.to_le_bytes());
-        datagram.extend_from_slice(&length.to_le_bytes());
+        datagram.extend_from_slice(&u16::try_from(length).unwrap().to_le_bytes());
 
         let result = parse_datagram(&datagram);
-        assert!(matches!(result, Err(DatagramError::ExceedsMaxUdpPayload(65528))));
+        assert!(
+            matches!(result, Err(DatagramError::ExceedsMaxUdpPayload(n)) if usize::from(n) == length)
+        );
     }
 
     #[test]

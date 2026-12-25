@@ -60,7 +60,7 @@ pub use messages::{
 };
 
 // Re-export datagram parser
-pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD};
+pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD_IPV4, MAX_UDP_PAYLOAD_IPV6};
 
 // Re-export block and frame writers
 pub use writer::{write_block, write_frame, WriteError};
@@ -81,18 +81,22 @@ struct Id {
 }
 
 impl Id {
+    fn new(block_number: u16, revision: u8) -> Self {
+        Self {
+            bytes: block_number | (u16::from(revision) << 13),
+        }
+    }
+
     fn message_type(&self) -> MessageKind {
         MessageKind::from(self.block_number())
     }
 
     fn block_number(&self) -> u16 {
-        // NOTE: Bits 0-12 are the actual Block Number
         self.bytes & 0x1FFF
     }
 
-    fn _block_rev_number(&self) -> u16 {
-        // NOTE: Bits 13-15 are the Block Revision Number
-        self.bytes & 0xE000
+    fn revision(&self) -> u8 {
+        (self.bytes >> 13) as u8
     }
 }
 
@@ -175,12 +179,16 @@ macro_rules! define_messages {
 
             /// Read a supported block's payload into its `Messages` variant. The
             /// caller resolves `Unsupported` before dispatching here.
-            pub(crate) fn parse_body(kind: MessageKind, payload: &[u8]) -> BinResult<Self> {
+            pub(crate) fn parse_body(block_id: &Id, payload: &[u8]) -> BinResult<Self> {
                 let mut cursor = Cursor::new(payload);
-                Ok(match kind {
+                let mut message = match block_id.message_type() {
                     $( MessageKind::$variant => Self::$variant($variant::read_le(&mut cursor)?), )+
                     MessageKind::Unsupported => unreachable!("Unsupported is surfaced before parse_body"),
-                })
+                };
+                if let Self::INSSupport(m) = &mut message {
+                    m.revision = block_id.revision();
+                }
+                Ok(message)
             }
         }
     };
@@ -250,6 +258,25 @@ define_messages!(
     EndOfAtt => 5943,
     BaseStation => 5949,
 );
+
+impl Messages {
+    /// SBF block revision whose layout matches the fields that the message writes.
+    pub(crate) fn revision(&self) -> u8 {
+        match self {
+            Messages::INSSupport(m) => m.revision,
+            Messages::GLONav(m) => u8::from(m.c.is_some()),
+            Messages::ImuSetup(m) => u8::from(m.vehicle_alignment.is_some()),
+            Messages::DiskStatus(_)
+            | Messages::ExtEvent(_)
+            | Messages::MeasEpoch(_)
+            | Messages::ReceiverStatus(_) => 1,
+            Messages::PVTCartesian(_) | Messages::PVTGeodetic(_) => 2,
+            Messages::MeasExtra(_) => 3,
+            Messages::ReceiverSetup(_) => 4,
+            _ => 0,
+        }
+    }
+}
 
 pub fn is_sync(bytes: &[u8; 2]) -> bool {
     bytes == SYNC

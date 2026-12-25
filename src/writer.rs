@@ -1,10 +1,10 @@
 //! Writers for SBF blocks and for frames made of several blocks.
 //!
 //! Counts and sub-block lengths, such as `n` and `sb_length`, are written as they
-//! appear in the message. The parser does not keep the block revision, so blocks are
-//! written as revision 0.
+//! appear in the message. Blocks are written with the revision that matches the fields
+//! of the message. [`INSSupport`](crate::INSSupport) carries its own revision.
 
-use crate::{Header, Id, Messages, BLOCK_ALIGNMENT, HEADER_LENGTH, MAX_UDP_PAYLOAD, SYNC};
+use crate::{Header, Id, Messages, BLOCK_ALIGNMENT, HEADER_LENGTH, MAX_UDP_PAYLOAD_IPV4, SYNC};
 use alloc::vec::Vec;
 use binrw::{io::Cursor, BinWrite};
 use crc16::{State, XMODEM};
@@ -18,8 +18,13 @@ pub enum WriteError {
     InvalidPayload(binrw::Error),
     /// Block length in bytes that does not fit the length field.
     BlockTooLong(usize),
-    /// Frame length in bytes that exceeds [`MAX_UDP_PAYLOAD`].
-    ExceedsMaxUdpPayload(usize),
+    /// The frame exceeds [`MAX_UDP_PAYLOAD_IPV4`].
+    ExceedsMaxUdpPayload {
+        /// Index in the input messages of the first block that does not fit.
+        index: usize,
+        /// Frame length in bytes, up to and including that block.
+        length: usize,
+    },
 }
 
 /// Write one complete SBF block: sync, CRC, block ID, length and payload, padded
@@ -33,16 +38,16 @@ pub fn write_block(message: &Messages) -> Result<Vec<u8>, WriteError> {
 
     let block_length = HEADER_LENGTH + payload.len();
     let length = u16::try_from(block_length).map_err(|_| WriteError::BlockTooLong(block_length))?;
-    let bytes = message.block_number();
+    let block_id = Id::new(message.block_number(), message.revision());
 
     // The CRC covers everything after itself.
     let mut crc = State::<XMODEM>::new();
-    crc.update(&bytes.to_le_bytes());
+    crc.update(&block_id.bytes.to_le_bytes());
     crc.update(&length.to_le_bytes());
     crc.update(&payload);
     let header = Header {
         crc: crc.get(),
-        block_id: Id { bytes },
+        block_id,
         length,
     };
 
@@ -54,7 +59,7 @@ pub fn write_block(message: &Messages) -> Result<Vec<u8>, WriteError> {
 }
 
 /// Write the blocks of one frame back to back, as a receiver sends them in a single
-/// UDP datagram.
+/// UDP datagram. The frame is limited to [`MAX_UDP_PAYLOAD_IPV4`] bytes.
 ///
 /// [`SbfReader`](crate::reader::SbfReader) and
 /// [`SbfParser`](crate::parser::SbfParser) read every block of the frame.
@@ -73,13 +78,14 @@ pub fn write_block(message: &Messages) -> Result<Vec<u8>, WriteError> {
 /// .unwrap();
 /// ```
 pub fn write_frame(messages: &[Messages]) -> Result<Vec<u8>, WriteError> {
-    let frame = messages
-        .iter()
-        .map(write_block)
-        .collect::<Result<Vec<_>, _>>()?
-        .concat();
-    if frame.len() > MAX_UDP_PAYLOAD {
-        return Err(WriteError::ExceedsMaxUdpPayload(frame.len()));
+    let mut frame = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let block = write_block(message)?;
+        let length = frame.len() + block.len();
+        if length > MAX_UDP_PAYLOAD_IPV4 {
+            return Err(WriteError::ExceedsMaxUdpPayload { index, length });
+        }
+        frame.extend(block);
     }
     Ok(frame)
 }
@@ -87,8 +93,8 @@ pub fn write_frame(messages: &[Messages]) -> Result<Vec<u8>, WriteError> {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::{write_block, write_frame, WriteError};
-    use crate::{parse_datagram, reader::SbfReader, Messages, MAX_UDP_PAYLOAD};
-    use std::fs::File;
+    use crate::{parse_datagram, reader::SbfReader, Messages, MAX_UDP_PAYLOAD_IPV4, SYNC};
+    use std::fs::{self, File};
 
     /// First two-set `ExtSensorMeas` block in `test-files/mega_test.sbf`.
     #[rustfmt::skip]
@@ -113,13 +119,49 @@ mod tests {
 
     #[test]
     fn every_recorded_message_survives_a_rewrite() {
-        for message in SbfReader::new(File::open("test-files/mega_test.sbf").unwrap()) {
-            let message = message.unwrap();
+        let recording = fs::read("test-files/mega_test.sbf").unwrap();
+        let mut rest = &recording[..];
+        while !rest.is_empty() {
+            assert!(rest.starts_with(SYNC));
+            let length = usize::from(u16::from_le_bytes([rest[6], rest[7]]));
+            let (block, tail) = rest.split_at(length);
+            rest = tail;
+            let message = parse_datagram(block).unwrap();
             if matches!(message, Messages::Unsupported(_)) {
                 continue;
             }
-            let rewritten = parse_datagram(&write_block(&message).unwrap()).unwrap();
+            let written = write_block(&message).unwrap();
+            // The block ID holds the block number and the revision.
+            assert_eq!(written[4..6], block[4..6], "{}", message.type_name());
+            let rewritten = parse_datagram(&written).unwrap();
             assert_eq!(format!("{rewritten:?}"), format!("{message:?}"));
+        }
+    }
+
+    #[test]
+    fn a_message_without_revision_1_fields_is_written_as_revision_0() {
+        let messages: Vec<_> = SbfReader::new(File::open("test-files/mega_test.sbf").unwrap())
+            .map(Result::unwrap)
+            .filter_map(|message| match message {
+                Messages::GLONav(mut m) => {
+                    m.c = None;
+                    m.padding.clear();
+                    Some(Messages::GLONav(m))
+                }
+                Messages::ImuSetup(mut m) => {
+                    m.vehicle_alignment = None;
+                    Some(Messages::ImuSetup(m))
+                }
+                _ => None,
+            })
+            .collect();
+        for block_number in [4004, 4224] {
+            let message = messages
+                .iter()
+                .find(|message| message.block_number() == block_number)
+                .unwrap();
+            let block = write_block(message).unwrap();
+            assert_eq!(block[4..6], block_number.to_le_bytes());
         }
     }
 
@@ -143,11 +185,13 @@ mod tests {
 
     #[test]
     fn a_frame_larger_than_a_datagram_is_an_error() {
-        let count = MAX_UDP_PAYLOAD / IMU_BLOCK.len() + 1;
-        let messages = vec![parse_datagram(&IMU_BLOCK).unwrap(); count];
+        let fitting = MAX_UDP_PAYLOAD_IPV4 / IMU_BLOCK.len();
+        // The blocks after the first one that does not fit do not affect the error.
+        let messages = vec![parse_datagram(&IMU_BLOCK).unwrap(); fitting + 2];
         let result = write_frame(&messages);
         assert!(
-            matches!(result, Err(WriteError::ExceedsMaxUdpPayload(n)) if n == count * IMU_BLOCK.len())
+            matches!(result, Err(WriteError::ExceedsMaxUdpPayload { index, length })
+                if index == fitting && length == (fitting + 1) * IMU_BLOCK.len())
         );
     }
 }
