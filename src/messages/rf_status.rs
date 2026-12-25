@@ -76,17 +76,17 @@ pub struct RFStatus {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    n: u8,
+    pub n: u8,
     pub sb_length: u8,
     #[br(map = |x: u8| RFStatusFlags::from_bits_retain(x))]
     #[bw(map = |x: &RFStatusFlags| x.bits())]
     pub flags: RFStatusFlags,
-    _reserved: [u8; 3],
+    pub _reserved: [u8; 3],
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub bands: Vec<RFBand>,
     #[br(parse_with = binrw::helpers::until_eof)]
-    _padding: Vec<u8>,
+    pub _padding: Vec<u8>,
 }
 
 impl RFStatus {

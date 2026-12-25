@@ -17,7 +17,7 @@ pub struct BDSNav {
     /// ID of the BeiDou satellite of which the ephemeris is given in this block.
     pub prn: u8,
     /// Reserved for future use, to be ignored by decoding software.
-    _reserved: u8,
+    pub _reserved: u8,
     /// BeiDou week number as received from the navigation message, from 0 to 8191.
     pub wn: u16,
     /// User range accuracy index, a 4-bit value.
@@ -29,7 +29,7 @@ pub struct BDSNav {
     /// Age of data, ephemeris, a 5-bit value.
     pub iode: u8,
     /// Unused, to be ignored by decoding software.
-    _reserved2: u16,
+    pub _reserved2: u16,
     /// B1I equipment group delay differential, in seconds.
     pub t_gd1: f32,
     /// B2I equipment group delay differential, in seconds. None when unknown.

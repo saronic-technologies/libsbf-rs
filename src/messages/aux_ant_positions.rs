@@ -64,13 +64,13 @@ pub struct AuxAntPositions {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    n: u8,
+    pub n: u8,
     pub sb_length: u8,
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub aux_ant_positions: Vec<AuxAntPositionSub>,
     #[br(parse_with = binrw::helpers::until_eof)]
-    _padding: Vec<u8>,
+    pub _padding: Vec<u8>,
 }
 
 impl AuxAntPositions {

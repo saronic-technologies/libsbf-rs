@@ -20,7 +20,7 @@ pub struct AttEuler {
     #[br(map = |x: u16| AttitudeMode::from(x))]
     #[bw(map = |x: &AttitudeMode| u16::from(*x))]
     pub mode: AttitudeMode,
-    _reserved: u16,
+    pub _reserved: u16,
 
     #[br(map = map_f4)]
     #[bw(map = unmap_f4)]

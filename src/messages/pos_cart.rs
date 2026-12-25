@@ -70,7 +70,7 @@ pub struct PosCart {
     #[br(map = PvtMisc::from_bits_retain)]
     #[bw(map = |x: &PvtMisc| x.bits())]
     pub misc: PvtMisc,
-    _reserved: u8,
+    pub _reserved: u8,
     /// Bit field indicating integrity related information.
     pub alert_flag: RawAlertFlag,
     #[br(map = map_u1_enum_opt)]

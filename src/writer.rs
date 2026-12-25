@@ -94,10 +94,10 @@ pub fn write_frame(messages: &[Messages]) -> Result<Vec<u8>, WriteError> {
 mod tests {
     use super::{write_block, write_frame, WriteError};
     use crate::{
-        parse_datagram, reader::SbfReader, Comment, ExtEventINSNavCart, ExtEventINSNavGeod,
-        ExtSensorMeas, ExtSensorMeasSet, FieldError, INSNavCart, INSNavGeod, MeasEpochChannelType1,
-        MeasEpochObsInfo, MeasExtra, Messages, QualityInd, RxMessage, SatVisibility,
-        MAX_UDP_PAYLOAD_IPV4, SYNC,
+        parse_datagram, reader::SbfReader, AttEuler, AttitudeMode, BaselineError, Comment,
+        ExtEventINSNavCart, ExtEventINSNavGeod, ExtSensorMeas, ExtSensorMeasSet, FieldError,
+        INSNavCart, INSNavGeod, MeasEpochChannelType1, MeasEpochObsInfo, MeasExtra, Messages,
+        QualityInd, RawAttitudeError, RxMessage, SatVisibility, MAX_UDP_PAYLOAD_IPV4, SYNC,
     };
     use binrw::{io::Cursor, BinRead};
     use std::{
@@ -132,6 +132,25 @@ mod tests {
     fn assert_survives_a_rewrite(message: &Messages) {
         let read = parse_datagram(&write_block(message).unwrap()).unwrap();
         assert_eq!(format!("{read:?}"), format!("{message:?}"));
+    }
+
+    #[test]
+    fn a_constructed_message_reads_back_unchanged() {
+        let message = Messages::AttEuler(AttEuler {
+            tow: Some(100_000),
+            wnc: Some(2300),
+            nrsv: Some(8),
+            error: RawAttitudeError::new(BaselineError::NoError, BaselineError::NoError, false),
+            mode: AttitudeMode::HeadingPitchFloat,
+            _reserved: 0,
+            heading: Some(30.0),
+            pitch: Some(5.0),
+            roll: None,
+            pitch_dot: Some(0.0),
+            roll_dot: None,
+            heading_dot: Some(0.0),
+        });
+        assert_survives_a_rewrite(&message);
     }
 
     #[test]

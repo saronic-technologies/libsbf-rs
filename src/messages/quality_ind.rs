@@ -90,12 +90,12 @@ pub struct QualityInd {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    n: u8,
-    reserved: u8,
+    pub n: u8,
+    pub reserved: u8,
     #[br(count = usize::from(n))]
     pub indicators: Vec<QualityIndicator>,
     #[br(parse_with = binrw::helpers::until_eof)]
-    _padding: Vec<u8>,
+    pub _padding: Vec<u8>,
 }
 
 impl QualityInd {

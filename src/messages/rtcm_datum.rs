@@ -99,6 +99,29 @@ impl RtcmDatumQuality {
     }
 }
 
+/// The raw QualityInd byte of the RTCMDatum block, which decodes into the horizontal and
+/// vertical quality of the transformation.
+#[binrw]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawRtcmDatumQuality(u8);
+
+impl RawRtcmDatumQuality {
+    /// Pack the horizontal quality into bits 0-3 and the vertical quality into bits 4-7.
+    pub fn new(horizontal: RtcmDatumQuality, vertical: RtcmDatumQuality) -> Self {
+        Self(u8::from(horizontal) & 0x0F | u8::from(vertical) << 4)
+    }
+
+    /// Horizontal quality indicator from bits 0-3.
+    pub fn horizontal(&self) -> RtcmDatumQuality {
+        RtcmDatumQuality::from(self.0 & 0x0F)
+    }
+
+    /// Vertical quality indicator from bits 4-7.
+    pub fn vertical(&self) -> RtcmDatumQuality {
+        RtcmDatumQuality::from(self.0 >> 4)
+    }
+}
+
 // RTCMDatum Block 4049
 #[binrw]
 #[derive(Clone, Debug)]
@@ -126,7 +149,7 @@ pub struct RTCMDatum {
     pub height_type: HeightType,
     /// Bit field indicating the maximum approximation error after applying the
     /// transformation.
-    quality_ind_raw: u8,
+    pub quality_ind: RawRtcmDatumQuality,
     /// Padding bytes.
     #[br(parse_with = binrw::helpers::until_eof)]
     pub padding: Vec<u8>,
@@ -135,11 +158,27 @@ pub struct RTCMDatum {
 impl RTCMDatum {
     /// Horizontal quality indicator, from bits 0-3 of the quality field.
     pub fn horizontal_quality(&self) -> RtcmDatumQuality {
-        RtcmDatumQuality::from(self.quality_ind_raw & 0x0F)
+        self.quality_ind.horizontal()
     }
 
     /// Vertical quality indicator, from bits 4-7 of the quality field.
     pub fn vertical_quality(&self) -> RtcmDatumQuality {
-        RtcmDatumQuality::from(self.quality_ind_raw >> 4)
+        self.quality_ind.vertical()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RawRtcmDatumQuality, RtcmDatumQuality};
+
+    #[test]
+    fn a_packed_quality_unpacks_to_its_parts() {
+        let (horizontal, vertical) = (
+            RtcmDatumQuality::Mt1021Below21Mm,
+            RtcmDatumQuality::Mt1023Above501Mm,
+        );
+        let quality = RawRtcmDatumQuality::new(horizontal, vertical);
+        assert_eq!(quality.horizontal(), horizontal);
+        assert_eq!(quality.vertical(), vertical);
     }
 }

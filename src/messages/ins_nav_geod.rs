@@ -51,7 +51,7 @@ pub struct INSNavGeod {
     #[br(map = map_u1_enum_opt)]
     #[bw(map = unmap_u1_enum_opt)]
     pub datum: Option<Datum>,
-    _reserved: u8,
+    pub _reserved: u8,
     // TODO: unpack into an SBList type so we know what INSNav Sub Blocks we can parse
     pub sb_list: u16,
 

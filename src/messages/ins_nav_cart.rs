@@ -48,7 +48,7 @@ pub struct INSNavCart {
     #[br(map = map_u1_enum_opt)]
     #[bw(map = unmap_u1_enum_opt)]
     pub datum: Option<Datum>,
-    _reserved: u8,
+    pub _reserved: u8,
     pub sb_list: u16,
 
     #[br(if(sb_list & 1 == 1))]
