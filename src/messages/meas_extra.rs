@@ -2,6 +2,7 @@ use crate::util::{
     binrw::{
         map_u2, map_u4, subblock_count_mod256, unmap_u2, unmap_u4, unwrap_subblocks, wrap_subblocks,
     },
+    fields::{sub_block_length, FieldError},
     signal::signal_number,
 };
 use alloc::vec::Vec;
@@ -37,6 +38,16 @@ pub struct MeasExtra {
     #[br(args { count, inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub channel_sub: Vec<MeasExtraChannelSub>,
+}
+
+impl MeasExtra {
+    /// Set `n` to the number of entries in `channel_sub` modulo 256, and increase `sb_length`
+    /// if it is too small to hold the largest entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = self.channel_sub.len() as u8;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.channel_sub)?;
+        Ok(())
+    }
 }
 
 #[binrw]

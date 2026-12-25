@@ -1,7 +1,10 @@
 use super::common::{Datum, INSError, RawGnssMode, RawInsInfo};
-use crate::util::binrw::{
-    map_f4, map_f8, map_u1_enum, map_u1_enum_opt, map_u2, map_u4, unmap_f4, unmap_f8,
-    unmap_u1_enum, unmap_u1_enum_opt, unmap_u2, unmap_u4,
+use crate::util::{
+    binrw::{
+        map_f4, map_f8, map_u1_enum, map_u1_enum_opt, map_u2, map_u4, unmap_f4, unmap_f8,
+        unmap_u1_enum, unmap_u1_enum_opt, unmap_u2, unmap_u4,
+    },
+    fields::{sub_block_list, FieldError},
 };
 use binrw::binrw;
 
@@ -62,6 +65,25 @@ pub struct ExtEventINSNavGeod {
     pub vel: Option<ExtEventINSNavGeodVel>,
     #[br(if((sb_list >> 4) & 1 == 1))]
     pub vel_std_dev: Option<ExtEventINSNavGeodVelStdDev>,
+}
+
+impl ExtEventINSNavGeod {
+    /// Set each bit of `sb_list` to whether its optional sub-block is present, from
+    /// `pos_std_dev` in bit 0 to `vel_std_dev` in bit 4. A higher bit that is already set is
+    /// an error, since the message has no field for the sub-block that it announces.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.sb_list = sub_block_list(
+            self.sb_list,
+            [
+                self.pos_std_dev.is_some(),
+                self.att.is_some(),
+                self.att_std_dev.is_some(),
+                self.vel.is_some(),
+                self.vel_std_dev.is_some(),
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 #[binrw]

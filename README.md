@@ -18,10 +18,12 @@ let frame = write_frame(&[
 ])?;
 ```
 
-Counts and sub-block lengths, such as `n` and `sb_length`, are written as they appear in
-the message. Each block is written with the revision that matches the fields of the message.
-`INSSupport` holds undocumented raw bytes, so it carries its own `revision`. A frame is limited
-to 65507 bytes, the largest UDP payload over IPv4.
+Make sure to call `update_fields` on messages containing derived fields, such as `n`,
+`sb_length` and `sb_list`, after changing them.
+
+Each block is written with the revision that matches the fields of the message. `INSSupport`
+holds undocumented raw bytes, so it carries its own `revision`. A frame is limited to 65507
+bytes, the largest UDP payload over IPv4.
 
 ## Fuzz Testing
 

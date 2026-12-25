@@ -1,7 +1,7 @@
 //! Writers for SBF blocks and for frames made of several blocks.
 //!
-//! Counts and sub-block lengths, such as `n` and `sb_length`, are written as they
-//! appear in the message. Blocks are written with the revision that matches the fields
+//! Make sure to call [`Messages::update_fields`] on messages containing derived fields,
+//! such as `n`, `sb_length` and `sb_list`, after changing them. Blocks are written with the revision that matches the fields
 //! of the message. [`INSSupport`](crate::INSSupport) carries its own revision.
 
 use crate::{Header, Id, Messages, BLOCK_ALIGNMENT, HEADER_LENGTH, MAX_UDP_PAYLOAD_IPV4, SYNC};
@@ -93,8 +93,17 @@ pub fn write_frame(messages: &[Messages]) -> Result<Vec<u8>, WriteError> {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::{write_block, write_frame, WriteError};
-    use crate::{parse_datagram, reader::SbfReader, Messages, MAX_UDP_PAYLOAD_IPV4, SYNC};
-    use std::fs::{self, File};
+    use crate::{
+        parse_datagram, reader::SbfReader, Comment, ExtEventINSNavCart, ExtEventINSNavGeod,
+        ExtSensorMeas, ExtSensorMeasSet, FieldError, INSNavCart, INSNavGeod, MeasEpochChannelType1,
+        MeasEpochObsInfo, MeasExtra, Messages, QualityInd, RxMessage, SatVisibility,
+        MAX_UDP_PAYLOAD_IPV4, SYNC,
+    };
+    use binrw::{io::Cursor, BinRead};
+    use std::{
+        collections::BTreeSet,
+        fs::{self, File},
+    };
 
     /// First two-set `ExtSensorMeas` block in `test-files/mega_test.sbf`.
     #[rustfmt::skip]
@@ -111,6 +120,20 @@ mod tests {
         0x96, 0x99, 0x99, 0x99, 0x15, 0x43, 0xe1, 0x3f, // 0.5394 deg/s
     ];
 
+    /// Value read from zeros, for messages and sub-blocks that the recording lacks.
+    fn zeroed<T>() -> T
+    where
+        for<'a> T: BinRead<Args<'a> = ()>,
+    {
+        T::read_le(&mut Cursor::new([0; 256])).unwrap()
+    }
+
+    /// Compares the `Debug` text, since `Messages` does not implement `PartialEq`.
+    fn assert_survives_a_rewrite(message: &Messages) {
+        let read = parse_datagram(&write_block(message).unwrap()).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{message:?}"));
+    }
+
     #[test]
     fn a_recorded_block_is_reproduced_exactly() {
         let message = parse_datagram(&IMU_BLOCK).unwrap();
@@ -126,15 +149,245 @@ mod tests {
             let length = usize::from(u16::from_le_bytes([rest[6], rest[7]]));
             let (block, tail) = rest.split_at(length);
             rest = tail;
-            let message = parse_datagram(block).unwrap();
+            let mut message = parse_datagram(block).unwrap();
             if matches!(message, Messages::Unsupported(_)) {
                 continue;
             }
             let written = write_block(&message).unwrap();
             // The block ID holds the block number and the revision.
             assert_eq!(written[4..6], block[4..6], "{}", message.type_name());
-            let rewritten = parse_datagram(&written).unwrap();
-            assert_eq!(format!("{rewritten:?}"), format!("{message:?}"));
+            assert_survives_a_rewrite(&message);
+            message.update_fields().unwrap();
+            assert_eq!(write_block(&message).unwrap(), written);
+        }
+    }
+
+    #[test]
+    fn counts_and_lengths_follow_a_changed_list() {
+        let mut changed = BTreeSet::new();
+        for message in SbfReader::new(File::open("test-files/mega_test.sbf").unwrap()) {
+            let mut message = message.unwrap();
+            match &mut message {
+                Messages::AuxAntPositions(m) => {
+                    m.aux_ant_positions.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::BaseVectorCart(m) => {
+                    m.vectors.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::BaseVectorGeod(m) => {
+                    m.vectors.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::ChannelStatus(m) => {
+                    m.sat_info.push(m.sat_info[0].clone());
+                    m.sat_info[0].state_info.push(zeroed());
+                    m.sb1_length = 0;
+                    m.sb2_length = 0;
+                }
+                Messages::Comment(m) => m.comment.push(b'!'),
+                Messages::DiskStatus(m) => {
+                    m.disks.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::ExtSensorMeas(m) => {
+                    m.ext_sensor_meas_set.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::MeasEpoch(m) => {
+                    m.channel_type1.push(MeasEpochChannelType1 {
+                        rx_channel: 1,
+                        type_field: 0,
+                        svid: 1,
+                        misc: 0,
+                        code_lsb: 0,
+                        doppler: None,
+                        carrier_lsb: 0,
+                        carrier_msb: 0,
+                        cn0: None,
+                        lock_time: None,
+                        obs_info: MeasEpochObsInfo::empty(),
+                        n2: 0,
+                        channel_type2: vec![zeroed()],
+                    });
+                    m.sb1_length = 0;
+                    m.sb2_length = 0;
+                }
+                Messages::MeasExtra(m) => {
+                    m.channel_sub.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::QualityInd(m) => m.indicators.push(zeroed()),
+                Messages::ReceiverStatus(m) => {
+                    m.agc_state.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::RFStatus(m) => {
+                    m.bands.push(zeroed());
+                    m.sb_length = 0;
+                }
+                Messages::RxMessage(m) => m.message.push(0),
+                Messages::SatVisibility(m) => {
+                    m.satellites.push(zeroed());
+                    m.sb_length = 0;
+                }
+                _ => continue,
+            }
+            message.update_fields().unwrap();
+            assert_survives_a_rewrite(&message);
+            changed.insert(message.type_name());
+        }
+        // Every type with a list is in the recording.
+        assert_eq!(changed.len(), 14, "{changed:?}");
+    }
+
+    #[test]
+    fn an_rx_message_without_a_nul_gets_one() {
+        let mut m: RxMessage = zeroed();
+        m.message = b"text".to_vec();
+        let mut message = Messages::RxMessage(m);
+        // The second update finds the NUL added by the first.
+        for _ in 0..2 {
+            message.update_fields().unwrap();
+            assert!(matches!(&message, Messages::RxMessage(m) if m.message == b"text\0"));
+        }
+        assert_survives_a_rewrite(&message);
+    }
+
+    #[test]
+    fn quality_ind_padding_follows_the_indicators() {
+        // The message starts with far more padding than the block needs.
+        let mut message = Messages::QualityInd(zeroed::<QualityInd>());
+        for (count, length) in [(1, 20), (2, 20), (3, 24)] {
+            if let Messages::QualityInd(m) = &mut message {
+                m.indicators = vec![zeroed(); count];
+            }
+            message.update_fields().unwrap();
+            assert_eq!(write_block(&message).unwrap().len(), length);
+            assert_survives_a_rewrite(&message);
+        }
+    }
+
+    #[test]
+    fn a_sub_block_length_with_padding_is_kept() {
+        let mut m: SatVisibility = zeroed();
+        m.satellites.push(zeroed());
+        m.sb_length = 100;
+        let mut message = Messages::SatVisibility(m);
+        message.update_fields().unwrap();
+        assert!(matches!(&message, Messages::SatVisibility(m) if m.sb_length == 100));
+        assert_survives_a_rewrite(&message);
+    }
+
+    #[test]
+    fn a_meas_extra_count_wraps_at_256() {
+        let mut m: MeasExtra = zeroed();
+        m.channel_sub = vec![zeroed(); 257];
+        let mut message = Messages::MeasExtra(m);
+        message.update_fields().unwrap();
+        assert!(matches!(&message, Messages::MeasExtra(m) if m.n == 1));
+        assert_survives_a_rewrite(&message);
+    }
+
+    #[test]
+    fn sb_list_follows_the_optional_sub_blocks() {
+        let mut ins_nav_cart: INSNavCart = zeroed();
+        ins_nav_cart.att = Some(zeroed());
+        ins_nav_cart.vel_cov = Some(zeroed());
+        let mut ins_nav_geod: INSNavGeod = zeroed();
+        ins_nav_geod.att = Some(zeroed());
+        ins_nav_geod.vel_cov = Some(zeroed());
+        // The bit of a sub-block that the message lacks is cleared.
+        ins_nav_geod.sb_list = 1;
+        let mut ext_event_cart: ExtEventINSNavCart = zeroed();
+        ext_event_cart.att = Some(zeroed());
+        ext_event_cart.vel_std_dev = Some(zeroed());
+        let mut ext_event_geod: ExtEventINSNavGeod = zeroed();
+        ext_event_geod.att = Some(zeroed());
+        ext_event_geod.vel_std_dev = Some(zeroed());
+        for mut message in [
+            Messages::INSNavCart(ins_nav_cart),
+            Messages::INSNavGeod(ins_nav_geod),
+            Messages::ExtEventINSNavCart(ext_event_cart),
+            Messages::ExtEventINSNavGeod(ext_event_geod),
+        ] {
+            message.update_fields().unwrap();
+            assert_survives_a_rewrite(&message);
+        }
+    }
+
+    #[test]
+    fn an_sb_list_bit_without_a_field_is_an_error() {
+        let mut m: ExtEventINSNavGeod = zeroed();
+        m.sb_list = 0b10_0001;
+        let result = Messages::ExtEventINSNavGeod(m).update_fields();
+        assert!(matches!(
+            result,
+            Err(FieldError::UnknownSubBlocks(0b10_0000))
+        ));
+    }
+
+    #[test]
+    fn a_list_too_long_for_its_count_is_an_error() {
+        let mut m: Comment = zeroed();
+        m.comment = vec![0; 65536];
+        let result = Messages::Comment(m).update_fields();
+        assert!(matches!(
+            result,
+            Err(FieldError::Overflow {
+                field: "comment_ln",
+                value: 65536
+            })
+        ));
+    }
+
+    #[test]
+    fn a_measurement_type_follows_the_measurement() {
+        let mut empty: ExtSensorMeasSet = zeroed();
+        empty.acc = None;
+        // Reserved type, so that every set needs its type updated.
+        empty.type_ = 2;
+        let mut sets = vec![empty; 5];
+        sets[0].acc = Some(zeroed());
+        sets[1].ang_rate = Some(zeroed());
+        sets[2].info = Some(zeroed());
+        sets[3].vel = Some(zeroed());
+        sets[4].zero_vel_flag = Some(zeroed());
+        let mut m: ExtSensorMeas = zeroed();
+        m.ext_sensor_meas_set = sets;
+        let mut message = Messages::ExtSensorMeas(m);
+        message.update_fields().unwrap();
+        // The parser fills the field selected by the type, so a wrong type changes the message.
+        assert_survives_a_rewrite(&message);
+    }
+
+    #[test]
+    fn a_set_of_an_unrecognized_type_is_unchanged() {
+        let mut set: ExtSensorMeasSet = zeroed();
+        set.acc = None;
+        set.type_ = 2;
+        let mut m: ExtSensorMeas = zeroed();
+        m.ext_sensor_meas_set.push(set);
+        let mut message = Messages::ExtSensorMeas(m);
+        message.update_fields().unwrap();
+        assert!(
+            matches!(&message, Messages::ExtSensorMeas(m) if m.ext_sensor_meas_set[0].type_ == 2)
+        );
+        assert_survives_a_rewrite(&message);
+    }
+
+    #[test]
+    fn a_set_without_exactly_one_measurement_is_an_error() {
+        let mut none: ExtSensorMeasSet = zeroed();
+        none.acc = None;
+        let mut several: ExtSensorMeasSet = zeroed();
+        several.vel = Some(zeroed());
+        for set in [none, several] {
+            let mut m: ExtSensorMeas = zeroed();
+            m.ext_sensor_meas_set = vec![zeroed(), set];
+            let result = Messages::ExtSensorMeas(m).update_fields();
+            assert!(matches!(result, Err(FieldError::InvalidMeasurementSet(1))));
         }
     }
 
@@ -145,7 +398,6 @@ mod tests {
             .filter_map(|message| match message {
                 Messages::GLONav(mut m) => {
                     m.c = None;
-                    m.padding.clear();
                     Some(Messages::GLONav(m))
                 }
                 Messages::ImuSetup(mut m) => {
@@ -156,12 +408,15 @@ mod tests {
             })
             .collect();
         for block_number in [4004, 4224] {
-            let message = messages
+            let mut message = messages
                 .iter()
                 .find(|message| message.block_number() == block_number)
-                .unwrap();
-            let block = write_block(message).unwrap();
+                .unwrap()
+                .clone();
+            message.update_fields().unwrap();
+            let block = write_block(&message).unwrap();
             assert_eq!(block[4..6], block_number.to_le_bytes());
+            assert_survives_a_rewrite(&message);
         }
     }
 

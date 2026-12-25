@@ -62,6 +62,9 @@ pub use messages::{
 // Re-export datagram parser
 pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD_IPV4, MAX_UDP_PAYLOAD_IPV6};
 
+// Re-export the error type of `Messages::update_fields`
+pub use util::fields::FieldError;
+
 // Re-export block and frame writers
 pub use writer::{write_block, write_frame, WriteError};
 
@@ -260,6 +263,38 @@ define_messages!(
 );
 
 impl Messages {
+    /// Update the fields derived from the rest of the message: counts, text and sub-block
+    /// lengths, the `sb_list` of the INS navigation messages and the `type_` of an
+    /// [`ExtSensorMeasSet`]. Call `update_fields` after changing a message and before
+    /// writing it.
+    ///
+    /// Delegates to a message-specific update method, if one is supplied for this message
+    /// variant. Update may have completed only partially if this method returns an error.
+    pub fn update_fields(&mut self) -> Result<(), FieldError> {
+        match self {
+            Messages::AuxAntPositions(m) => m.update_fields(),
+            Messages::BaseVectorCart(m) => m.update_fields(),
+            Messages::BaseVectorGeod(m) => m.update_fields(),
+            Messages::ChannelStatus(m) => m.update_fields(),
+            Messages::Comment(m) => m.update_fields(),
+            Messages::DiskStatus(m) => m.update_fields(),
+            Messages::ExtEventINSNavCart(m) => m.update_fields(),
+            Messages::ExtEventINSNavGeod(m) => m.update_fields(),
+            Messages::ExtSensorMeas(m) => m.update_fields(),
+            Messages::GLONav(m) => m.update_fields(),
+            Messages::INSNavCart(m) => m.update_fields(),
+            Messages::INSNavGeod(m) => m.update_fields(),
+            Messages::MeasEpoch(m) => m.update_fields(),
+            Messages::MeasExtra(m) => m.update_fields(),
+            Messages::QualityInd(m) => m.update_fields(),
+            Messages::ReceiverStatus(m) => m.update_fields(),
+            Messages::RFStatus(m) => m.update_fields(),
+            Messages::RxMessage(m) => m.update_fields(),
+            Messages::SatVisibility(m) => m.update_fields(),
+            _ => Ok(()),
+        }
+    }
+
     /// SBF block revision whose layout matches the fields that the message writes.
     pub(crate) fn revision(&self) -> u8 {
         match self {

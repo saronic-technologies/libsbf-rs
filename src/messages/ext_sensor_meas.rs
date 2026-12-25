@@ -1,11 +1,25 @@
 use super::common::{ConnectionPort, ExtSensorModel};
-use crate::util::binrw::{
-    map_f4, map_f8, map_i2, map_u1_enum, map_u2, map_u2_zero, map_u4, unmap_f4, unmap_f8, unmap_i2,
-    unmap_u1_enum, unmap_u2, unmap_u2_zero, unmap_u4, unwrap_subblocks, wrap_subblocks,
+use crate::util::{
+    binrw::{
+        map_f4, map_f8, map_i2, map_u1_enum, map_u2, map_u2_zero, map_u4, unmap_f4, unmap_f8,
+        unmap_i2, unmap_u1_enum, unmap_u2, unmap_u2_zero, unmap_u4, unwrap_subblocks,
+        wrap_subblocks,
+    },
+    fields::{list_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
 use bitflags::bitflags;
+
+/// Values of `type_` that have a measurement field in [`ExtSensorMeasSet`], in the order of
+/// the fields.
+const MEASUREMENT_TYPES: [u8; 5] = [
+    ExtSensorMeasSetType::Acceleration as u8,
+    ExtSensorMeasSetType::AngularRate as u8,
+    ExtSensorMeasSetType::Info as u8,
+    ExtSensorMeasSetType::Velocity as u8,
+    ExtSensorMeasSetType::ZeroVelocityFlag as u8,
+];
 
 // External Sensor Measurement Block 4050
 #[binrw]
@@ -22,6 +36,39 @@ pub struct ExtSensorMeas {
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub ext_sensor_meas_set: Vec<ExtSensorMeasSet>,
+}
+
+impl ExtSensorMeas {
+    /// Set the `type_` of each set to the type of the one measurement that it holds, then
+    /// update `n` and `sb_length`.
+    ///
+    /// A set with several measurements is an error, since `type_` announces only one. A set
+    /// without a measurement is an error if its `type_` is one that [`ExtSensorMeasSet`] has a
+    /// field for, since the padding written in its place would read back as a measurement of
+    /// zeros. A set with any other `type_` never holds a measurement and is left unchanged.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        for (index, set) in self.ext_sensor_meas_set.iter_mut().enumerate() {
+            let present: Vec<u8> = [
+                set.acc.is_some(),
+                set.ang_rate.is_some(),
+                set.info.is_some(),
+                set.vel.is_some(),
+                set.zero_vel_flag.is_some(),
+            ]
+            .into_iter()
+            .zip(MEASUREMENT_TYPES)
+            .filter_map(|(is_present, type_)| is_present.then_some(type_))
+            .collect();
+            match present[..] {
+                [type_] => set.type_ = type_,
+                [] if !MEASUREMENT_TYPES.contains(&set.type_) => {}
+                _ => return Err(FieldError::InvalidMeasurementSet(index)),
+            }
+        }
+        self.n = list_length("n", &self.ext_sensor_meas_set)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.ext_sensor_meas_set)?;
+        Ok(())
+    }
 }
 
 #[repr(u8)]

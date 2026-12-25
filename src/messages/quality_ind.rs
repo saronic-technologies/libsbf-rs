@@ -1,4 +1,7 @@
-use crate::util::binrw::{map_u2, map_u4, unmap_u2, unmap_u4};
+use crate::util::{
+    binrw::{map_u2, map_u4, unmap_u2, unmap_u4},
+    fields::{list_length, FieldError},
+};
 use alloc::vec::Vec;
 use binrw::binrw;
 use core::fmt;
@@ -93,6 +96,17 @@ pub struct QualityInd {
     pub indicators: Vec<QualityIndicator>,
     #[br(parse_with = binrw::helpers::until_eof)]
     _padding: Vec<u8>,
+}
+
+impl QualityInd {
+    /// Set `n` to the number of entries in `indicators`, and resize the padding to align the
+    /// block after the last entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.indicators)?;
+        // The fields before the 2-byte indicators are aligned, so only an odd count needs padding.
+        self._padding.resize(self.indicators.len() % 2 * 2, 0);
+        Ok(())
+    }
 }
 
 impl PartialEq for QualityInd {

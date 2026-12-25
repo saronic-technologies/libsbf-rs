@@ -1,6 +1,9 @@
-use crate::util::binrw::{
-    map_f8, map_u1, map_u1_enum_opt, map_u2, map_u4, unmap_f8, unmap_u1, unmap_u1_enum_opt,
-    unmap_u2, unmap_u4, unwrap_subblocks, wrap_subblocks,
+use crate::util::{
+    binrw::{
+        map_f8, map_u1, map_u1_enum_opt, map_u2, map_u4, unmap_f8, unmap_u1, unmap_u1_enum_opt,
+        unmap_u2, unmap_u4, unwrap_subblocks, wrap_subblocks,
+    },
+    fields::{list_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -71,6 +74,14 @@ pub struct AuxAntPositions {
 }
 
 impl AuxAntPositions {
+    /// Set `n` to the number of entries in `aux_ant_positions`, and increase `sb_length` if it
+    /// is too small to hold the largest entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.aux_ant_positions)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.aux_ant_positions)?;
+        Ok(())
+    }
+
     /// Number of auxiliary antenna sub-blocks.
     pub fn num_antennas(&self) -> u8 {
         self.n
