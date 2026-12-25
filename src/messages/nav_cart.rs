@@ -103,7 +103,7 @@ pub struct NavCart {
     #[br(map = PvtMisc::from_bits_retain)]
     #[bw(map = |x: &PvtMisc| x.bits())]
     pub misc: PvtMisc,
-    _reserved: u8,
+    pub _reserved: u8,
     // Attitude fields (from AttEuler)
     #[br(map = |x: u16| AttitudeMode::from(x))]
     #[bw(map = |x: &AttitudeMode| u16::from(*x))]

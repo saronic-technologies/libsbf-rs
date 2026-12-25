@@ -1,4 +1,7 @@
-use crate::util::binrw::{map_u2, map_u4, map_u4_zero, unmap_u2, unmap_u4, unmap_u4_zero};
+use crate::util::{
+    binrw::{map_u2, map_u4, map_u4_zero, unmap_u2, unmap_u4, unmap_u4_zero},
+    fields::{list_length, FieldError},
+};
 use alloc::vec::Vec;
 use binrw::binrw;
 
@@ -25,4 +28,16 @@ pub struct RxMessage {
     pub reserved2: [u8; 2],
     #[br(count = usize::from(string_ln))]
     pub message: Vec<u8>,
+}
+
+impl RxMessage {
+    /// Append a NUL to `message` if it does not end with one, then set `string_ln` to the
+    /// length of `message` in bytes, including the NUL.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        if self.message.last() != Some(&0) {
+            self.message.push(0);
+        }
+        self.string_ln = list_length("string_ln", &self.message)?;
+        Ok(())
+    }
 }

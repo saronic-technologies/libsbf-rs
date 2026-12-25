@@ -1,7 +1,10 @@
 use super::common::{Datum, INSError, RawGnssMode, RawInsInfo};
-use crate::util::binrw::{
-    map_f4, map_f8, map_u1_enum, map_u1_enum_opt, map_u2, map_u4, unmap_f4, unmap_f8,
-    unmap_u1_enum, unmap_u1_enum_opt, unmap_u2, unmap_u4,
+use crate::util::{
+    binrw::{
+        map_f4, map_f8, map_u1_enum, map_u1_enum_opt, map_u2, map_u4, unmap_f4, unmap_f8,
+        unmap_u1_enum, unmap_u1_enum_opt, unmap_u2, unmap_u4,
+    },
+    fields::{sub_block_list, FieldError},
 };
 use binrw::binrw;
 
@@ -45,7 +48,7 @@ pub struct INSNavCart {
     #[br(map = map_u1_enum_opt)]
     #[bw(map = unmap_u1_enum_opt)]
     pub datum: Option<Datum>,
-    _reserved: u8,
+    pub _reserved: u8,
     pub sb_list: u16,
 
     #[br(if(sb_list & 1 == 1))]
@@ -64,6 +67,28 @@ pub struct INSNavCart {
     pub att_cov: Option<INSNavCartAttCov>,
     #[br(if((sb_list >> 7) & 1 == 1))]
     pub vel_cov: Option<INSNavCartVelCov>,
+}
+
+impl INSNavCart {
+    /// Set each bit of `sb_list` to whether its optional sub-block is present, from
+    /// `pos_std_dev` in bit 0 to `vel_cov` in bit 7. A higher bit that is already set is an
+    /// error, since the message has no field for the sub-block that it announces.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.sb_list = sub_block_list(
+            self.sb_list,
+            [
+                self.pos_std_dev.is_some(),
+                self.att.is_some(),
+                self.att_std_dev.is_some(),
+                self.vel.is_some(),
+                self.vel_std_dev.is_some(),
+                self.pos_cov.is_some(),
+                self.att_cov.is_some(),
+                self.vel_cov.is_some(),
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 #[binrw]

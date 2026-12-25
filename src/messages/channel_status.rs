@@ -4,6 +4,7 @@ use crate::util::{
         map_i1, map_u1_zero, map_u2, map_u4, unmap_i1, unmap_u1_zero, unmap_u2, unmap_u4,
         NestedBlock, NestedHeader, SubBlock,
     },
+    fields::{list_length, sub_block_length, FieldError},
     signal::glonass_frequency_number,
 };
 use alloc::vec::Vec;
@@ -65,6 +66,28 @@ pub struct ChannelStatus {
     #[bw(args_raw = (usize::from(*sb1_length), usize::from(*sb2_length)),
          map = |v: &Vec<ChannelSatInfo>| v.iter().cloned().map(NestedBlock::from).collect::<Vec<NestedBlock<ChannelSatInfoHeader, ChannelStateInfo>>>())]
     pub sat_info: Vec<ChannelSatInfo>,
+}
+
+impl ChannelStatus {
+    /// Set `n` to the number of entries in `sat_info`, and the `n2` of each entry to the
+    /// number of entries in its `state_info`.
+    ///
+    /// Increase `sb1_length` if it is too small to hold the fields of an entry in `sat_info`,
+    /// not counting its `state_info`. Increase `sb2_length` if it is too small to hold the
+    /// largest entry in any `state_info`.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.sat_info)?;
+        for sub_block in &mut self.sat_info {
+            sub_block.n2 = list_length("n2", &sub_block.state_info)?;
+            self.sb2_length =
+                sub_block_length("sb2_length", self.sb2_length, &sub_block.state_info)?;
+        }
+        let headers = self.sat_info.iter().map(|sub_block| {
+            NestedBlock::<ChannelSatInfoHeader, ChannelStateInfo>::from(sub_block.clone()).header
+        });
+        self.sb1_length = sub_block_length("sb1_length", self.sb1_length, headers)?;
+        Ok(())
+    }
 }
 
 // First-level header of a ChannelSatInfo sub-block. Internal wire type; the flat

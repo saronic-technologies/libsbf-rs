@@ -8,12 +8,14 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
-use binrw::{binrw, BinRead};
-
 extern crate alloc;
+
+use alloc::vec::Vec;
+use binrw::{binrw, io::Cursor, BinRead, BinResult, BinWrite};
 
 pub mod messages;
 pub mod parser;
+pub mod writer;
 
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -26,12 +28,12 @@ mod mega_test;
 
 // Re-export all message types at crate level
 pub use messages::{
-    AGCState, AmbiguityType, ArpOffset, AttCovEuler, AttEuler, AttitudeMode, AuxAntPositionSub,
-    AuxAntPositions, BDSIon, BDSNav, BaseStation, BaseStationSource, BaseType, BaseVectorCart,
-    BaseVectorGeod, BaselineError, ChannelSatInfo, ChannelStateInfo, ChannelStatus, Commands,
-    Comment, ConnectionPort, Datum, DiffCorrIn, DiffCorrMode, DiffCorrSource, DiffCorrType,
-    DiskData, DiskStatus, DiskStatusFlags, EndOfAtt, EndOfMeas, EndOfPVT, EventPolarity,
-    EventSource, ExtError, ExtEvent, ExtEventINSNavCart, ExtEventINSNavCartAtt,
+    AGCState, AlertFlags, AmbiguityType, ArpOffset, AttCovEuler, AttEuler, AttitudeMode,
+    AuxAntPositionSub, AuxAntPositions, BDSIon, BDSNav, BaseStation, BaseStationSource, BaseType,
+    BaseVectorCart, BaseVectorGeod, BaselineError, ChannelSatInfo, ChannelStateInfo, ChannelStatus,
+    Commands, Comment, ConnectionPort, Datum, DiffCorrIn, DiffCorrMode, DiffCorrSource,
+    DiffCorrType, DiskData, DiskStatus, DiskStatusFlags, EndOfAtt, EndOfMeas, EndOfPVT,
+    EventPolarity, EventSource, ExtError, ExtEvent, ExtEventINSNavCart, ExtEventINSNavCartAtt,
     ExtEventINSNavCartAttStdDev, ExtEventINSNavCartPosStdDev, ExtEventINSNavCartVel,
     ExtEventINSNavCartVelStdDev, ExtEventINSNavGeod, ExtEventINSNavGeodAtt,
     ExtEventINSNavGeodAttStdDev, ExtEventINSNavGeodPosStdDev, ExtEventINSNavGeodVel,
@@ -40,25 +42,40 @@ pub use messages::{
     ExtSensorMeasSetType, ExtSensorMeasVelocity, ExtSensorMeasZeroVelocityFlag, ExtSensorModel,
     ExtSensorStatus, GALGstGps, GALIon, GALIonStormFlags, GALNav, GALNavHealthOssol, GALUtc,
     GEONav, GEORawL1, GLONav, GPSCNav, GPSCNavFlags, GPSIon, GPSNav, GPSUtc, GalMessageType,
-    GalSignalHealth, HeightType, INSCouplingMode, INSError, INSNavCart, INSNavCartAtt,
-    INSNavCartAttCov, INSNavCartAttStdDev, INSNavCartPosCov, INSNavCartPosStdDev, INSNavCartVel,
-    INSNavCartVelCov, INSNavCartVelStdDev, INSNavGeod, INSNavGeodAtt, INSNavGeodAttCov,
-    INSNavGeodAttStdDev, INSNavGeodPosCov, INSNavGeodPosStdDev, INSNavGeodVel, INSNavGeodVelCov,
-    INSNavGeodVelStdDev, INSSolutionLocation, INSSupport, ImuSetup, ImuVehicleAlignment,
-    Meas3Doppler, Meas3Ranges, MeasEpoch, MeasEpochChannelType1, MeasEpochChannelType2,
-    MeasEpochCommonFlags, MeasEpochObsInfo, MeasExtra, MeasExtraChannelSub, NavCart, PVTCartesian,
-    PVTGeodetic, PosCart, PosCovCartesian, PosCovGeodetic, PosLocal, PppInfo, PppSeedType,
-    PpsTimeScale, PvtError, PvtMisc, PvtMode, PvtModeFlags, PvtStatus, QZSNav, QualityInd,
-    QualityIndicator, QualityIndicatorType, RFBand, RFBandMode, RFStatus, RFStatusFlags, RTCMDatum,
-    RaimIntegrity, RawAlertFlag, RawAttitudeError, RawGnssMode, RawInsInfo, RawPvtMode,
-    RawWaCorrInfo, ReceiverSetup, ReceiverStatus, ReceiverTime, RiseSet, RtcmDatumQuality, RxError,
-    RxMessage, RxState, SatInfo, SatVisibility, SignalHealth, TimeSystem, TrackingStatus,
-    VectorInfoCart, VectorInfoGeod, VelCovCartesian, VelCovGeodetic, VelSensorSetup, WACorrFlags,
-    XPPSOffset, DOP,
+    GalSignalHealth, HeightType, INSCouplingMode, INSError, INSInfoFlags, INSNavCart,
+    INSNavCartAtt, INSNavCartAttCov, INSNavCartAttStdDev, INSNavCartPosCov, INSNavCartPosStdDev,
+    INSNavCartVel, INSNavCartVelCov, INSNavCartVelStdDev, INSNavGeod, INSNavGeodAtt,
+    INSNavGeodAttCov, INSNavGeodAttStdDev, INSNavGeodPosCov, INSNavGeodPosStdDev, INSNavGeodVel,
+    INSNavGeodVelCov, INSNavGeodVelStdDev, INSSolutionLocation, INSSupport, ImuSetup,
+    ImuVehicleAlignment, Meas3Doppler, Meas3Ranges, MeasEpoch, MeasEpochChannelType1,
+    MeasEpochChannelType2, MeasEpochCommonFlags, MeasEpochObsInfo, MeasExtra, MeasExtraChannelSub,
+    NavCart, PVTCartesian, PVTGeodetic, PosCart, PosCovCartesian, PosCovGeodetic, PosLocal,
+    PppInfo, PppSeedType, PpsTimeScale, PvtError, PvtMisc, PvtMode, PvtModeFlags, PvtStatus,
+    QZSNav, QualityInd, QualityIndicator, QualityIndicatorType, RFBand, RFBandMode, RFStatus,
+    RFStatusFlags, RTCMDatum, RaimIntegrity, RawAlertFlag, RawAttitudeError, RawGnssMode,
+    RawInsInfo, RawPvtMode, RawRtcmDatumQuality, RawWaCorrInfo, ReceiverSetup, ReceiverStatus,
+    ReceiverTime, RiseSet, RtcmDatumQuality, RxError, RxMessage, RxState, SatInfo, SatVisibility,
+    SignalHealth, TimeSystem, TrackingStatus, VectorInfoCart, VectorInfoGeod, VelCovCartesian,
+    VelCovGeodetic, VelSensorSetup, WACorrFlags, XPPSOffset, DOP,
 };
 
 // Re-export datagram parser
-pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD};
+pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD_IPV4, MAX_UDP_PAYLOAD_IPV6};
+
+// Re-export the error type of `Messages::update_fields`
+pub use util::fields::FieldError;
+
+// Re-export block and frame writers
+pub use writer::{write_block, write_frame, WriteError};
+
+/// Bytes that start every block.
+const SYNC: &[u8] = b"$@";
+
+/// Size in bytes of the sync, CRC, block ID and length, which the length field includes.
+const HEADER_LENGTH: usize = 8;
+
+/// Block lengths are a multiple of this many bytes.
+const BLOCK_ALIGNMENT: usize = 4;
 
 #[binrw]
 #[derive(Debug)]
@@ -67,18 +84,22 @@ struct Id {
 }
 
 impl Id {
+    fn new(block_number: u16, revision: u8) -> Self {
+        Self {
+            bytes: block_number | (u16::from(revision) << 13),
+        }
+    }
+
     fn message_type(&self) -> MessageKind {
         MessageKind::from(self.block_number())
     }
 
     fn block_number(&self) -> u16 {
-        // NOTE: Bits 0-12 are the actual Block Number
         self.bytes & 0x1FFF
     }
 
-    fn _block_rev_number(&self) -> u16 {
-        // NOTE: Bits 13-15 are the Block Revision Number
-        self.bytes & 0xE000
+    fn revision(&self) -> u8 {
+        (self.bytes >> 13) as u8
     }
 }
 
@@ -140,14 +161,37 @@ macro_rules! define_messages {
                 }
             }
 
+            /// SBF block number, without the revision.
+            pub fn block_number(&self) -> u16 {
+                match self {
+                    $( Messages::$variant(_) => $code, )+
+                    Messages::Unsupported(block_number) => *block_number,
+                }
+            }
+
+            /// Write a supported block's payload without its trailing padding. The
+            /// caller resolves `Unsupported` before dispatching here.
+            pub(crate) fn write_body(&self) -> BinResult<Vec<u8>> {
+                let mut cursor = Cursor::new(Vec::new());
+                match self {
+                    $( Messages::$variant(m) => m.write_le(&mut cursor)?, )+
+                    Messages::Unsupported(_) => unreachable!("Unsupported is surfaced before write_body"),
+                }
+                Ok(cursor.into_inner())
+            }
+
             /// Read a supported block's payload into its `Messages` variant. The
             /// caller resolves `Unsupported` before dispatching here.
-            pub(crate) fn parse_body(kind: MessageKind, payload: &[u8]) -> binrw::BinResult<Self> {
-                let mut cursor = binrw::io::Cursor::new(payload);
-                Ok(match kind {
+            pub(crate) fn parse_body(block_id: &Id, payload: &[u8]) -> BinResult<Self> {
+                let mut cursor = Cursor::new(payload);
+                let mut message = match block_id.message_type() {
                     $( MessageKind::$variant => Self::$variant($variant::read_le(&mut cursor)?), )+
                     MessageKind::Unsupported => unreachable!("Unsupported is surfaced before parse_body"),
-                })
+                };
+                if let Self::INSSupport(m) = &mut message {
+                    m.revision = block_id.revision();
+                }
+                Ok(message)
             }
         }
     };
@@ -218,6 +262,57 @@ define_messages!(
     BaseStation => 5949,
 );
 
+impl Messages {
+    /// Update the fields derived from the rest of the message: counts, text and sub-block
+    /// lengths, the `sb_list` of the INS navigation messages and the `type_` of an
+    /// [`ExtSensorMeasSet`]. Call `update_fields` after changing a message and before
+    /// writing it.
+    ///
+    /// Delegates to a message-specific update method, if one is supplied for this message
+    /// variant. Update may have completed only partially if this method returns an error.
+    pub fn update_fields(&mut self) -> Result<(), FieldError> {
+        match self {
+            Messages::AuxAntPositions(m) => m.update_fields(),
+            Messages::BaseVectorCart(m) => m.update_fields(),
+            Messages::BaseVectorGeod(m) => m.update_fields(),
+            Messages::ChannelStatus(m) => m.update_fields(),
+            Messages::Comment(m) => m.update_fields(),
+            Messages::DiskStatus(m) => m.update_fields(),
+            Messages::ExtEventINSNavCart(m) => m.update_fields(),
+            Messages::ExtEventINSNavGeod(m) => m.update_fields(),
+            Messages::ExtSensorMeas(m) => m.update_fields(),
+            Messages::GLONav(m) => m.update_fields(),
+            Messages::INSNavCart(m) => m.update_fields(),
+            Messages::INSNavGeod(m) => m.update_fields(),
+            Messages::MeasEpoch(m) => m.update_fields(),
+            Messages::MeasExtra(m) => m.update_fields(),
+            Messages::QualityInd(m) => m.update_fields(),
+            Messages::ReceiverStatus(m) => m.update_fields(),
+            Messages::RFStatus(m) => m.update_fields(),
+            Messages::RxMessage(m) => m.update_fields(),
+            Messages::SatVisibility(m) => m.update_fields(),
+            _ => Ok(()),
+        }
+    }
+
+    /// SBF block revision whose layout matches the fields that the message writes.
+    pub(crate) fn revision(&self) -> u8 {
+        match self {
+            Messages::INSSupport(m) => m.revision,
+            Messages::GLONav(m) => u8::from(m.c.is_some()),
+            Messages::ImuSetup(m) => u8::from(m.vehicle_alignment.is_some()),
+            Messages::DiskStatus(_)
+            | Messages::ExtEvent(_)
+            | Messages::MeasEpoch(_)
+            | Messages::ReceiverStatus(_) => 1,
+            Messages::PVTCartesian(_) | Messages::PVTGeodetic(_) => 2,
+            Messages::MeasExtra(_) => 3,
+            Messages::ReceiverSetup(_) => 4,
+            _ => 0,
+        }
+    }
+}
+
 pub fn is_sync(bytes: &[u8; 2]) -> bool {
-    bytes == b"$@"
+    bytes == SYNC
 }

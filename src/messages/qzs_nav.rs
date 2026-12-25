@@ -17,7 +17,7 @@ pub struct QZSNav {
     /// ID of the QZSS satellite of which the ephemeris is given in this block.
     pub prn: u8,
     /// Reserved for future use, to be ignored by decoding software.
-    _reserved: u8,
+    pub _reserved: u8,
     /// Week number, 10 bits from subframe 1, word 3.
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
@@ -43,7 +43,7 @@ pub struct QZSNav {
     /// Curve Fit Interval, 1 bit from subframe 2, word 10.
     pub fit_int_flg: u8,
     /// Unused, to be ignored by decoding software.
-    _reserved2: u8,
+    pub _reserved2: u8,
     /// Estimated group delay differential, in seconds.
     #[br(map = map_f4)]
     #[bw(map = unmap_f4)]

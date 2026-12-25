@@ -4,6 +4,7 @@ use crate::util::{
         map_i2, map_u1_enum, map_u1_zero, map_u2, map_u4, unmap_i2, unmap_u1_enum, unmap_u1_zero,
         unmap_u2, unmap_u4, unwrap_subblocks, wrap_subblocks,
     },
+    fields::{list_length, sub_block_length, FieldError},
     signal::glonass_frequency_number,
 };
 use alloc::vec::Vec;
@@ -24,6 +25,16 @@ pub struct SatVisibility {
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub satellites: Vec<SatInfo>,
+}
+
+impl SatVisibility {
+    /// Set `n` to the number of entries in `satellites`, and increase `sb_length` if it is too
+    /// small to hold the largest entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.satellites)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.satellites)?;
+        Ok(())
+    }
 }
 
 // SatInfo sub-block

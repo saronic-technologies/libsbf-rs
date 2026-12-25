@@ -1,5 +1,6 @@
 use crate::util::{
     binrw::{map_u2, map_u4, unmap_u2, unmap_u4},
+    fields::FieldError,
     signal::glonass_frequency_number,
 };
 use alloc::vec::Vec;
@@ -84,6 +85,14 @@ pub struct GLONav {
 }
 
 impl GLONav {
+    /// Clear `padding` if `c` is None, since the first padding byte would read back as `c`.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        if self.c.is_none() {
+            self.padding.clear();
+        }
+        Ok(())
+    }
+
     /// Frequency number of the satellite, from -7 to 6 for satellites launched after 2005 and
     /// up to 13 before that (supported in firmware prior to 1.5.x).
     pub fn frequency_number(&self) -> i8 {

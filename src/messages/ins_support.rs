@@ -15,9 +15,13 @@ pub struct INSSupport {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-
-    // The rest of the message is undocumented and requires the C implementation
-    // to properly parse. We store the raw bytes for future processing.
+    /// Block revision from 0 to 7, which identifies the layout of `raw_data`. It is part of
+    /// the block ID rather than the payload, so reading the payload alone leaves it at 0.
+    /// Only the low 3 bits are used.
+    #[brw(ignore)]
+    pub revision: u8,
+    /// Bytes after the time fields, up to the end of the block. The SBF reference does not
+    /// document their layout.
     #[br(parse_with = binrw::helpers::until_eof)]
     pub raw_data: Vec<u8>,
 }

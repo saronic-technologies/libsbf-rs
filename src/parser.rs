@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use binrw::io::Cursor;
 use binrw::BinRead;
 
-use crate::{Header, MessageKind, Messages};
+use crate::{Header, MessageKind, Messages, BLOCK_ALIGNMENT, HEADER_LENGTH, SYNC};
 
 use crc16::*;
 
@@ -16,10 +16,22 @@ pub enum Error {
     BinRWError(binrw::Error),
 }
 
-/// Maximum SBF message size that fits in a single UDP datagram.
-/// UDP datagram max = 65535 bytes, minus 8-byte UDP header = 65527 byte payload.
+/// Size in bytes of the UDP header, which the UDP length field includes.
+const UDP_HEADER_LENGTH: usize = 8;
+
+/// Size in bytes of an IPv4 header without options, which the IPv4 length field includes.
+const IPV4_HEADER_LENGTH: usize = 20;
+
+/// Maximum SBF message size that fits in a single UDP datagram over IPv6.
 /// SBF messages (including their 8-byte header) must fit within this.
-pub const MAX_UDP_PAYLOAD: usize = 65527;
+pub const MAX_UDP_PAYLOAD_IPV6: usize = u16::MAX as usize - UDP_HEADER_LENGTH;
+
+/// Maximum payload of a single UDP datagram over IPv4.
+pub const MAX_UDP_PAYLOAD_IPV4: usize = MAX_UDP_PAYLOAD_IPV6 - IPV4_HEADER_LENGTH;
+
+/// Offset in a block of the first byte covered by the CRC, which follows the sync and
+/// the CRC itself.
+const CRC_DATA_START: usize = 4;
 
 /// Error type for single-datagram parsing via [`parse_datagram`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +60,6 @@ enum ParseError {
 
 type Result<T> = core::result::Result<(T, usize), ParseError>;
 
-// Constants for our parser.
-const MIN_MESSAGE_SIZE: usize = 8; // 2 sync bytes + 6 header bytes
-
 fn parse_message(input: &[u8]) -> Result<Messages> {
     // Make sure the input isn't empty
     if input.is_empty() {
@@ -60,42 +69,37 @@ fn parse_message(input: &[u8]) -> Result<Messages> {
 
     // Find the sync sequence "$@".
     let sync_index = input
-        .windows(2)
-        .position(|w| w == b"$@")
+        .windows(SYNC.len())
+        .position(|w| w == SYNC)
         .ok_or(ParseError::SyncNotFound)?;
 
     // Make sure there's enough data for sync, header, and payload.
-    if input.len() < sync_index + MIN_MESSAGE_SIZE {
+    if input.len() < sync_index + HEADER_LENGTH {
         debug!("Incomplete data, don't have enough for sync and header");
         return Err(ParseError::IncompleteData);
     }
 
     // Extract and validate the header.
-    let header_start = sync_index + 2;
-    let header_end = header_start + 6;
+    let header_start = sync_index + SYNC.len();
+    let header_end = sync_index + HEADER_LENGTH;
     let header_slice = &input[header_start..header_end];
-    let header: [u8; 6] = header_slice.try_into().unwrap();
-
-    let h = Header::read_le(&mut Cursor::new(&header)).map_err(|_| ParseError::InvalidHeader)?;
-    if h.length % 4 != 0 || h.length < 8 {
+    let h =
+        Header::read_le(&mut Cursor::new(header_slice)).map_err(|_| ParseError::InvalidHeader)?;
+    let length = usize::from(h.length);
+    if length % BLOCK_ALIGNMENT != 0 || length < HEADER_LENGTH {
         debug!("Invalid header length: {}", h.length);
         return Err(ParseError::InvalidHeader);
     }
 
     // Ensure we have the complete payload.
-    let total_size = 2 + 6 + (h.length as usize) - 8;
-    if input.len() < sync_index + total_size {
+    if input.len() < sync_index + length {
         debug!("Don't have full message.");
         return Err(ParseError::IncompleteData);
     }
 
-    // Build the message.
-    let payload_start = header_end;
-    let payload = input[payload_start..payload_start + (h.length as usize) - 8].to_vec();
-    let mut full_block = Vec::with_capacity(4 + payload.len());
-    full_block.extend_from_slice(&header[2..]);
-    full_block.extend_from_slice(&payload);
-    let crc = State::<XMODEM>::calculate(full_block.as_slice());
+    // Validate CRC (covers block_id + length + payload)
+    let block = &input[sync_index..sync_index + length];
+    let crc = State::<XMODEM>::calculate(&block[CRC_DATA_START..]);
 
     if h.crc != crc {
         debug!("Invalid CRC for {:?}", h.block_id.message_type());
@@ -107,13 +111,14 @@ fn parse_message(input: &[u8]) -> Result<Messages> {
         debug!("Unsupported Block ID: {:?}", h.block_id);
         return Ok((
             Messages::Unsupported(h.block_id.block_number()),
-            sync_index + total_size,
+            sync_index + length,
         ));
     }
 
-    let res = Messages::parse_body(msg_kind, &payload).map_err(|_| ParseError::InvalidPayload)?;
+    let res = Messages::parse_body(&h.block_id, &block[HEADER_LENGTH..])
+        .map_err(|_| ParseError::InvalidPayload)?;
 
-    Ok((res, sync_index + total_size))
+    Ok((res, sync_index + length))
 }
 
 pub struct SbfParser {
@@ -188,38 +193,36 @@ impl SbfParser {
 /// }
 /// ```
 pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, DatagramError> {
-    const MIN_MESSAGE_SIZE: usize = 8; // 2 sync + 2 crc + 2 block_id + 2 length
-
-    if datagram.len() < MIN_MESSAGE_SIZE {
+    if datagram.len() < HEADER_LENGTH {
         return Err(DatagramError::Incomplete);
     }
 
     // Expect sync at start for datagrams
-    if &datagram[0..2] != b"$@" {
+    if &datagram[..SYNC.len()] != SYNC {
         return Err(DatagramError::NoSync);
     }
 
     // Parse header
-    let header_slice = &datagram[2..8];
+    let header_slice = &datagram[SYNC.len()..HEADER_LENGTH];
     let h = Header::read_le(&mut Cursor::new(header_slice))
         .map_err(|_| DatagramError::InvalidHeader)?;
 
-    if h.length % 4 != 0 || h.length < 8 {
+    let length = usize::from(h.length);
+    if length % BLOCK_ALIGNMENT != 0 || length < HEADER_LENGTH {
         return Err(DatagramError::InvalidHeader);
     }
 
-    if h.length as usize > MAX_UDP_PAYLOAD {
+    if length > MAX_UDP_PAYLOAD_IPV6 {
         return Err(DatagramError::ExceedsMaxUdpPayload(h.length));
     }
 
     // Check we have the full message
-    let total_len = h.length as usize;
-    if datagram.len() < total_len {
+    if datagram.len() < length {
         return Err(DatagramError::Incomplete);
     }
 
     // Validate CRC (covers block_id + length + payload)
-    let crc_data = &datagram[4..total_len];
+    let crc_data = &datagram[CRC_DATA_START..length];
     let calculated_crc = State::<XMODEM>::calculate(crc_data);
     if h.crc != calculated_crc {
         return Err(DatagramError::InvalidCrc);
@@ -231,15 +234,16 @@ pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, Datagra
     }
 
     // Parse payload
-    let payload = &datagram[8..total_len];
-    let msg = Messages::parse_body(msg_kind, payload).map_err(|_| DatagramError::InvalidPayload)?;
+    let payload = &datagram[HEADER_LENGTH..length];
+    let msg =
+        Messages::parse_body(&h.block_id, payload).map_err(|_| DatagramError::InvalidPayload)?;
 
     Ok(msg)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_datagram, DatagramError, SbfParser};
+    use super::{parse_datagram, DatagramError, SbfParser, MAX_UDP_PAYLOAD_IPV6};
     use crate::{Messages, QualityInd, QualityIndicator, DOP};
     use alloc::vec::Vec;
     use crc16::{State, XMODEM};
@@ -534,19 +538,21 @@ mod tests {
 
     #[test]
     fn test_parse_datagram_exceeds_max_udp() {
-        // Craft a header with length > MAX_UDP_PAYLOAD (65527)
+        // Craft a header with length > MAX_UDP_PAYLOAD_IPV6
         // Length field is at bytes 6-7 (little endian)
-        let length: u16 = 65528; // Just over the limit
+        let length = MAX_UDP_PAYLOAD_IPV6 + 1;
         let block_id: u16 = 4082; // QualityInd
 
         let mut datagram = Vec::new();
         datagram.extend_from_slice(b"$@"); // sync
         datagram.extend_from_slice(&[0x00, 0x00]); // CRC (doesn't matter, length check comes first)
         datagram.extend_from_slice(&block_id.to_le_bytes());
-        datagram.extend_from_slice(&length.to_le_bytes());
+        datagram.extend_from_slice(&u16::try_from(length).unwrap().to_le_bytes());
 
         let result = parse_datagram(&datagram);
-        assert!(matches!(result, Err(DatagramError::ExceedsMaxUdpPayload(65528))));
+        assert!(
+            matches!(result, Err(DatagramError::ExceedsMaxUdpPayload(n)) if usize::from(n) == length)
+        );
     }
 
     #[test]

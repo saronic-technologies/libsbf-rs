@@ -76,10 +76,11 @@ pub use channel_status::{
 pub use commands::Commands;
 pub use comment::Comment;
 pub use common::{
-    ArpOffset, AttitudeMode, BaselineError, ConnectionPort, Datum, DiffCorrType, ExtSensorModel,
-    GalMessageType, INSCouplingMode, INSError, INSSolutionLocation, PppInfo, PppSeedType, PvtError,
-    PvtMisc, PvtMode, PvtModeFlags, RaimIntegrity, RawAlertFlag, RawAttitudeError, RawGnssMode,
-    RawInsInfo, RawPvtMode, RawWaCorrInfo, RiseSet, TimeSystem, WACorrFlags,
+    AlertFlags, ArpOffset, AttitudeMode, BaselineError, ConnectionPort, Datum, DiffCorrType,
+    ExtSensorModel, GalMessageType, INSCouplingMode, INSError, INSInfoFlags, INSSolutionLocation,
+    PppInfo, PppSeedType, PvtError, PvtMisc, PvtMode, PvtModeFlags, RaimIntegrity, RawAlertFlag,
+    RawAttitudeError, RawGnssMode, RawInsInfo, RawPvtMode, RawWaCorrInfo, RiseSet, TimeSystem,
+    WACorrFlags,
 };
 pub use diff_corr_in::{DiffCorrIn, DiffCorrMode, DiffCorrSource};
 pub use disk_status::{DiskData, DiskStatus, DiskStatusFlags};
@@ -143,7 +144,7 @@ pub use receiver_setup::ReceiverSetup;
 pub use receiver_status::{AGCState, ExtError, ReceiverStatus, RxError, RxState};
 pub use receiver_time::ReceiverTime;
 pub use rf_status::{RFBand, RFBandMode, RFStatus, RFStatusFlags};
-pub use rtcm_datum::{HeightType, RTCMDatum, RtcmDatumQuality};
+pub use rtcm_datum::{HeightType, RTCMDatum, RawRtcmDatumQuality, RtcmDatumQuality};
 pub use rx_message::RxMessage;
 pub use sat_visibility::{SatInfo, SatVisibility};
 pub use vel_cov_cartesian::VelCovCartesian;

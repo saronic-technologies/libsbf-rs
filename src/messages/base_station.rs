@@ -72,7 +72,7 @@ pub struct BaseStation {
     #[bw(map = unmap_u1_enum_opt)]
     pub datum: Option<Datum>,
     /// Reserved for future use, to be ignored by decoding software.
-    _reserved: u8,
+    pub _reserved: u8,
     /// Antenna X coordinate in meters, expressed in the datum specified by the Datum field.
     pub x: f64,
     /// Antenna Y coordinate in meters.

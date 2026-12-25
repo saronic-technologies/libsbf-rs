@@ -14,7 +14,7 @@ pub struct ImuSetup {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    _reserved: u8,
+    pub _reserved: u8,
     /// Connection of the IMU: COM1 to COM4 for an external IMU, or the internal SPI bus
     /// for the internal IMU.
     #[br(map = map_u1_enum)]

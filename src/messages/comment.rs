@@ -1,4 +1,7 @@
-use crate::util::binrw::{map_u2, map_u4, unmap_u2, unmap_u4};
+use crate::util::{
+    binrw::{map_u2, map_u4, unmap_u2, unmap_u4},
+    fields::{list_length, FieldError},
+};
 use alloc::vec::Vec;
 use binrw::binrw;
 
@@ -16,4 +19,12 @@ pub struct Comment {
     pub comment_ln: u16,
     #[br(count = usize::from(comment_ln))]
     pub comment: Vec<u8>,
+}
+
+impl Comment {
+    /// Set `comment_ln` to the length of `comment` in bytes.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.comment_ln = list_length("comment_ln", &self.comment)?;
+        Ok(())
+    }
 }

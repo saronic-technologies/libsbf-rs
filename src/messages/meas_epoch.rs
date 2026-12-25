@@ -2,6 +2,7 @@ use crate::util::{
     binrw::{
         map_u1, map_u2, map_u4, unmap_u1, unmap_u2, unmap_u4, NestedBlock, NestedHeader, SubBlock,
     },
+    fields::{list_length, sub_block_length, FieldError},
     signal::{carrier_frequency_hz, cn0_db_hz, glonass_frequency_number, signal_number},
 };
 use alloc::vec::Vec;
@@ -95,6 +96,31 @@ pub struct MeasEpoch {
     #[bw(args_raw = (usize::from(*sb1_length), usize::from(*sb2_length)),
          map = |v: &Vec<MeasEpochChannelType1>| v.iter().cloned().map(NestedBlock::from).collect::<Vec<NestedBlock<MeasEpochChannelType1Header, MeasEpochChannelType2>>>())]
     pub channel_type1: Vec<MeasEpochChannelType1>,
+}
+
+impl MeasEpoch {
+    /// Set `n1` to the number of entries in `channel_type1`, and the `n2` of each entry to the
+    /// number of entries in its `channel_type2`.
+    ///
+    /// Increase `sb1_length` if it is too small to hold the fields of an entry in
+    /// `channel_type1`, not counting its `channel_type2`. Increase `sb2_length` if it is too
+    /// small to hold the largest entry in any `channel_type2`.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n1 = list_length("n1", &self.channel_type1)?;
+        for sub_block in &mut self.channel_type1 {
+            sub_block.n2 = list_length("n2", &sub_block.channel_type2)?;
+            self.sb2_length =
+                sub_block_length("sb2_length", self.sb2_length, &sub_block.channel_type2)?;
+        }
+        let headers = self.channel_type1.iter().map(|sub_block| {
+            NestedBlock::<MeasEpochChannelType1Header, MeasEpochChannelType2>::from(
+                sub_block.clone(),
+            )
+            .header
+        });
+        self.sb1_length = sub_block_length("sb1_length", self.sb1_length, headers)?;
+        Ok(())
+    }
 }
 
 // First-level header of a MeasEpochChannelType1 sub-block. Internal wire type;

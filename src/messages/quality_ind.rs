@@ -1,7 +1,10 @@
-use crate::util::binrw::{map_u2, map_u4, unmap_u2, unmap_u4};
+use crate::util::{
+    binrw::{map_u2, map_u4, unmap_u2, unmap_u4},
+    fields::{list_length, padding_length, FieldError},
+};
 use alloc::vec::Vec;
 use binrw::binrw;
-use core::fmt;
+use core::{fmt, mem::size_of};
 use num_enum::{FromPrimitive, IntoPrimitive};
 
 // Indicator value the receiver reports when the quality is unknown.
@@ -87,12 +90,23 @@ pub struct QualityInd {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    n: u8,
-    reserved: u8,
+    pub n: u8,
+    pub reserved: u8,
     #[br(count = usize::from(n))]
     pub indicators: Vec<QualityIndicator>,
     #[br(parse_with = binrw::helpers::until_eof)]
-    _padding: Vec<u8>,
+    pub _padding: Vec<u8>,
+}
+
+impl QualityInd {
+    /// Set `n` to the number of entries in `indicators`, and resize the padding to align the
+    /// block after the last entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.indicators)?;
+        self._padding
+            .resize(padding_length(self.indicators.len() * size_of::<u16>()), 0);
+        Ok(())
+    }
 }
 
 impl PartialEq for QualityInd {

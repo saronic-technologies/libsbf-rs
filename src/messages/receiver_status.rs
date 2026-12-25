@@ -1,6 +1,9 @@
-use crate::util::binrw::{
-    map_i1, map_u1, map_u1_zero, map_u2, map_u4, unmap_i1, unmap_u1, unmap_u1_zero, unmap_u2,
-    unmap_u4, unwrap_subblocks, wrap_subblocks,
+use crate::util::{
+    binrw::{
+        map_i1, map_u1, map_u1_zero, map_u2, map_u4, unmap_i1, unmap_u1, unmap_u1_zero, unmap_u2,
+        unmap_u4, unwrap_subblocks, wrap_subblocks,
+    },
+    fields::{list_length, padding_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -120,6 +123,19 @@ impl AGCState {
 }
 
 impl ReceiverStatus {
+    /// Set `n` to the number of entries in `agc_state`, and increase `sb_length` if it is too
+    /// small to hold the largest entry. Resize the padding to align the block after the last
+    /// entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.agc_state)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.agc_state)?;
+        self.padding.resize(
+            padding_length(self.agc_state.len() * usize::from(self.sb_length)),
+            0,
+        );
+        Ok(())
+    }
+
     // RxError helper methods
     pub fn software_error(&self) -> bool {
         self.rx_error.contains(RxError::SOFTWARE)

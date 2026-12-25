@@ -1,6 +1,9 @@
-use crate::util::binrw::{
-    map_u1, map_u2, map_u4, map_u4_zero, unmap_u1, unmap_u2, unmap_u4, unmap_u4_zero,
-    unwrap_subblocks, wrap_subblocks,
+use crate::util::{
+    binrw::{
+        map_u1, map_u2, map_u4, map_u4_zero, unmap_u1, unmap_u2, unmap_u4, unmap_u4_zero,
+        unwrap_subblocks, wrap_subblocks,
+    },
+    fields::{list_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -39,6 +42,16 @@ pub struct DiskStatus {
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub disks: Vec<DiskData>,
+}
+
+impl DiskStatus {
+    /// Set `n` to the number of entries in `disks`, and increase `sb_length` if it is too
+    /// small to hold the largest entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.disks)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.disks)?;
+        Ok(())
+    }
 }
 
 // DiskData sub-block

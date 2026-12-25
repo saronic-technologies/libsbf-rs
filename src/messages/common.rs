@@ -74,6 +74,11 @@ bitflags! {
 pub struct RawPvtMode(u8);
 
 impl RawPvtMode {
+    /// Pack the PVT mode into bits 0-3 and the mode flags into bits 6-7.
+    pub fn new(pvt_mode: PvtMode, flags: PvtModeFlags) -> Self {
+        Self(u8::from(pvt_mode) & 0x0F | flags.bits())
+    }
+
     /// PVT mode from bits 0-3.
     pub fn pvt_mode(&self) -> PvtMode {
         PvtMode::from(self.0)
@@ -231,6 +236,11 @@ impl From<u8> for DiffCorrType {
 pub struct RawWaCorrInfo(u8);
 
 impl RawWaCorrInfo {
+    /// Pack the correction flags into bits 0-4 and the correction type into bits 5-6.
+    pub fn new(flags: WACorrFlags, diff_corr_type: DiffCorrType) -> Self {
+        Self(flags.bits() | (diff_corr_type as u8) << 5)
+    }
+
     /// Wide Area correction flags from bits 0-4.
     pub fn wa_corr_flags(&self) -> WACorrFlags {
         WACorrFlags::from_bits_truncate(self.0)
@@ -265,6 +275,21 @@ impl From<u8> for RaimIntegrity {
     }
 }
 
+bitflags! {
+    /// Integrity and authentication alerts (bits 2-3 and 5-6 of alert_flag).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct AlertFlags: u8 {
+        /// Bit 2: Galileo HPCA integrity failed.
+        const GALILEO_HPCA_FAILED = 1 << 2;
+        /// Bit 3: Galileo ionospheric storm active.
+        const GALILEO_IONO_STORM = 1 << 3;
+        /// Bit 5: GNSS signals may not be authentic.
+        const SIGNAL_AUTH_ALERT = 1 << 5;
+        /// Bit 6: A navigation message failed authentication.
+        const NAV_MSG_AUTH_ALERT = 1 << 6;
+    }
+}
+
 /// The raw AlertFlag byte of the PVT blocks, which decodes into the RAIM integrity status and the
 /// integrity and authentication alerts.
 #[binrw]
@@ -272,30 +297,40 @@ impl From<u8> for RaimIntegrity {
 pub struct RawAlertFlag(u8);
 
 impl RawAlertFlag {
+    /// Pack the RAIM integrity status into bits 0-1 and the alerts into bits 2-3 and 5-6.
+    pub fn new(raim_integrity: RaimIntegrity, flags: AlertFlags) -> Self {
+        Self(raim_integrity as u8 | flags.bits())
+    }
+
     /// RAIM integrity status from bits 0-1.
     pub fn raim_integrity(&self) -> RaimIntegrity {
         RaimIntegrity::from(self.0)
     }
 
+    /// Integrity and authentication alerts from bits 2-3 and 5-6.
+    pub fn flags(&self) -> AlertFlags {
+        AlertFlags::from_bits_truncate(self.0)
+    }
+
     /// Bit 2: Galileo HPCA integrity failed.
     pub fn galileo_hpca_failed(&self) -> bool {
-        self.0 & (1 << 2) != 0
+        self.flags().contains(AlertFlags::GALILEO_HPCA_FAILED)
     }
 
     /// Bit 3: Galileo ionospheric storm active.
     pub fn galileo_iono_storm(&self) -> bool {
-        self.0 & (1 << 3) != 0
+        self.flags().contains(AlertFlags::GALILEO_IONO_STORM)
     }
 
     /// Bit 5: GNSS signals may not be authentic, as flagged by SIG_AUTH_ALERT in RFStatus.
     pub fn signal_auth_alert(&self) -> bool {
-        self.0 & (1 << 5) != 0
+        self.flags().contains(AlertFlags::SIGNAL_AUTH_ALERT)
     }
 
     /// Bit 6: A navigation message failed authentication, as flagged by NAV_MSG_AUTH_ALERT
     /// in RFStatus.
     pub fn nav_msg_auth_alert(&self) -> bool {
-        self.0 & (1 << 6) != 0
+        self.flags().contains(AlertFlags::NAV_MSG_AUTH_ALERT)
     }
 }
 
@@ -333,8 +368,16 @@ pub enum ArpOffset {
 pub struct PppInfo(u16);
 
 impl PppInfo {
+    const MAX_SEED_AGE: u16 = 4091;
     const SEED_AGE_MASK: u16 = 0x0FFF;
     const SEED_TYPE_SHIFT: u32 = 13;
+
+    /// Pack the seed age in seconds, clipped to 4091, into bits 0-11 and the seed type into
+    /// bits 13-15.
+    pub fn new(seed_age: u16, seed_type: PppSeedType) -> Self {
+        let seed_type = u16::from(u8::from(seed_type)) << Self::SEED_TYPE_SHIFT;
+        Self(seed_age.min(Self::MAX_SEED_AGE) | seed_type)
+    }
 
     /// Age of the last PPP seed in seconds, clipped to 4091. Ignore when the
     /// seed type is NotSeeded.
@@ -449,6 +492,12 @@ impl From<u8> for BaselineError {
 pub struct RawAttitudeError(u8);
 
 impl RawAttitudeError {
+    /// Pack the Main-Aux1 error into bits 0-1, the Main-Aux2 error into bits 2-3 and
+    /// whether attitude was not requested into bit 7.
+    pub fn new(main_aux1: BaselineError, main_aux2: BaselineError, not_requested: bool) -> Self {
+        Self(main_aux1 as u8 | (main_aux2 as u8) << 2 | u8::from(not_requested) << 7)
+    }
+
     /// Error code for Main-Aux1 baseline from bits 0-1.
     pub fn main_aux1_error(&self) -> BaselineError {
         BaselineError::from(self.0 & 0x03)
@@ -472,6 +521,11 @@ impl RawAttitudeError {
 pub struct RawGnssMode(u8);
 
 impl RawGnssMode {
+    /// Pack the PVT mode into bits 0-3 and the attitude mode into bits 4-7.
+    pub fn new(pvt_mode: PvtMode, attitude_mode: AttitudeMode) -> Self {
+        Self(u8::from(pvt_mode) & 0x0F | (u16::from(attitude_mode) as u8) << 4)
+    }
+
     /// PVT mode from bits 0-3.
     pub fn pvt_mode(&self) -> PvtMode {
         PvtMode::from(self.0)
@@ -541,6 +595,19 @@ impl From<u16> for INSSolutionLocation {
     }
 }
 
+bitflags! {
+    /// INS status flags (bits 6-8 of info field).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct INSInfoFlags: u16 {
+        /// Bit 6: 180-degree heading ambiguity fixed.
+        const HEADING_AMBIGUITY_FIXED = 1 << 6;
+        /// Bit 7: Zero-velocity constraints used.
+        const ZERO_VELOCITY_CONSTRAINTS = 1 << 7;
+        /// Bit 8: IMU orientation estimation has converged.
+        const IMU_ORIENTATION_CONVERGED = 1 << 8;
+    }
+}
+
 /// The raw Info field of the INS blocks, which decodes into the INS coupling mode, the solution
 /// output location and the INS status flags.
 #[binrw]
@@ -548,6 +615,18 @@ impl From<u16> for INSSolutionLocation {
 pub struct RawInsInfo(u16);
 
 impl RawInsInfo {
+    /// Pack the coupling mode into bits 0-2, the solution output location into bits 3-5
+    /// and the status flags into bits 6-8.
+    pub fn new(
+        coupling_mode: INSCouplingMode,
+        solution_location: INSSolutionLocation,
+        flags: INSInfoFlags,
+    ) -> Self {
+        let coupling_mode = u16::from(u8::from(coupling_mode) & 0x07);
+        let solution_location = u16::from(u8::from(solution_location) & 0x07) << 3;
+        Self(coupling_mode | solution_location | flags.bits())
+    }
+
     /// INS coupling mode from bits 0-2.
     pub fn coupling_mode(&self) -> INSCouplingMode {
         INSCouplingMode::from(self.0)
@@ -558,19 +637,26 @@ impl RawInsInfo {
         INSSolutionLocation::from(self.0)
     }
 
+    /// INS status flags from bits 6-8.
+    pub fn flags(&self) -> INSInfoFlags {
+        INSInfoFlags::from_bits_truncate(self.0)
+    }
+
     /// Bit 6: 180-degree heading ambiguity fixed.
     pub fn heading_ambiguity_fixed(&self) -> bool {
-        self.0 & (1 << 6) != 0
+        self.flags().contains(INSInfoFlags::HEADING_AMBIGUITY_FIXED)
     }
 
     /// Bit 7: Zero-velocity constraints used.
     pub fn zero_velocity_constraints(&self) -> bool {
-        self.0 & (1 << 7) != 0
+        self.flags()
+            .contains(INSInfoFlags::ZERO_VELOCITY_CONSTRAINTS)
     }
 
     /// Bit 8: IMU orientation estimation has converged.
     pub fn imu_orientation_converged(&self) -> bool {
-        self.0 & (1 << 8) != 0
+        self.flags()
+            .contains(INSInfoFlags::IMU_ORIENTATION_CONVERGED)
     }
 }
 
@@ -768,5 +854,61 @@ impl From<RiseSet> for u8 {
             RiseSet::Unknown => 255,
             RiseSet::Other(other) => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AlertFlags, AttitudeMode, BaselineError, DiffCorrType, INSCouplingMode, INSInfoFlags,
+        INSSolutionLocation, PppInfo, PppSeedType, PvtMode, PvtModeFlags, RaimIntegrity,
+        RawAlertFlag, RawAttitudeError, RawGnssMode, RawInsInfo, RawPvtMode, RawWaCorrInfo,
+        WACorrFlags,
+    };
+
+    #[test]
+    fn packed_values_unpack_to_their_parts() {
+        let mode = RawPvtMode::new(PvtMode::RtkFixed, PvtModeFlags::MODE_2D);
+        assert_eq!(mode.pvt_mode(), PvtMode::RtkFixed);
+        assert_eq!(mode.flags(), PvtModeFlags::MODE_2D);
+
+        let mode = RawGnssMode::new(PvtMode::Ppp, AttitudeMode::InsFused);
+        assert_eq!(mode.pvt_mode(), PvtMode::Ppp);
+        assert_eq!(mode.attitude_mode(), AttitudeMode::InsFused);
+
+        let info = RawWaCorrInfo::new(WACorrFlags::IONO, DiffCorrType::VirtualBase);
+        assert_eq!(info.wa_corr_flags(), WACorrFlags::IONO);
+        assert_eq!(info.diff_corr_type(), DiffCorrType::VirtualBase);
+
+        let info = PppInfo::new(4096, PppSeedType::RtkFixed);
+        assert_eq!(info.seed_age(), 4091);
+        assert!(matches!(info.seed_type(), PppSeedType::RtkFixed));
+
+        let alert = RawAlertFlag::new(RaimIntegrity::TestFailed, AlertFlags::SIGNAL_AUTH_ALERT);
+        assert_eq!(alert.raim_integrity(), RaimIntegrity::TestFailed);
+        assert_eq!(alert.flags(), AlertFlags::SIGNAL_AUTH_ALERT);
+        assert!(alert.signal_auth_alert());
+
+        let info = RawInsInfo::new(
+            INSCouplingMode::LooselyCoupled,
+            INSSolutionLocation::FirstPoi,
+            INSInfoFlags::IMU_ORIENTATION_CONVERGED,
+        );
+        assert_eq!(info.coupling_mode(), INSCouplingMode::LooselyCoupled);
+        assert_eq!(info.solution_location(), INSSolutionLocation::FirstPoi);
+        assert_eq!(info.flags(), INSInfoFlags::IMU_ORIENTATION_CONVERGED);
+        assert!(info.imu_orientation_converged());
+
+        let error = RawAttitudeError::new(
+            BaselineError::NoError,
+            BaselineError::NotEnoughMeasurements,
+            true,
+        );
+        assert_eq!(error.main_aux1_error(), BaselineError::NoError);
+        assert_eq!(
+            error.main_aux2_error(),
+            BaselineError::NotEnoughMeasurements
+        );
+        assert!(error.not_requested());
     }
 }

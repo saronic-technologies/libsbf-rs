@@ -1,6 +1,9 @@
-use crate::util::binrw::{
-    map_i1_zero, map_u2, map_u4, unmap_i1_zero, unmap_u2, unmap_u4, unwrap_subblocks,
-    wrap_subblocks,
+use crate::util::{
+    binrw::{
+        map_i1_zero, map_u2, map_u4, unmap_i1_zero, unmap_u2, unmap_u4, unwrap_subblocks,
+        wrap_subblocks,
+    },
+    fields::{list_length, padding_length, sub_block_length, FieldError},
 };
 use alloc::vec::Vec;
 use binrw::binrw;
@@ -73,20 +76,33 @@ pub struct RFStatus {
     #[br(map = map_u2)]
     #[bw(map = unmap_u2)]
     pub wnc: Option<u16>,
-    n: u8,
+    pub n: u8,
     pub sb_length: u8,
     #[br(map = |x: u8| RFStatusFlags::from_bits_retain(x))]
     #[bw(map = |x: &RFStatusFlags| x.bits())]
     pub flags: RFStatusFlags,
-    _reserved: [u8; 3],
+    pub _reserved: [u8; 3],
     #[br(args { count: usize::from(n), inner: (usize::from(sb_length),) }, map = unwrap_subblocks)]
     #[bw(args_raw = (usize::from(*sb_length),), map = wrap_subblocks)]
     pub bands: Vec<RFBand>,
     #[br(parse_with = binrw::helpers::until_eof)]
-    _padding: Vec<u8>,
+    pub _padding: Vec<u8>,
 }
 
 impl RFStatus {
+    /// Set `n` to the number of entries in `bands`, and increase `sb_length` if it is too
+    /// small to hold the largest entry. Resize the padding to align the block after the last
+    /// entry.
+    pub(crate) fn update_fields(&mut self) -> Result<(), FieldError> {
+        self.n = list_length("n", &self.bands)?;
+        self.sb_length = sub_block_length("sb_length", self.sb_length, &self.bands)?;
+        self._padding.resize(
+            padding_length(self.bands.len() * usize::from(self.sb_length)),
+            0,
+        );
+        Ok(())
+    }
+
     /// Number of RF bands with interference info.
     pub fn num_bands(&self) -> u8 {
         self.n
