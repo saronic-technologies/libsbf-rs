@@ -3,6 +3,24 @@
 A no_std parser for the SBF (Septentrio Binary Format) using the
 [sans-io](https://sans-io.readthedocs.io/) philosophy.
 
+## Writing
+
+`write_block` writes one message as a complete SBF block. `write_frame` writes several
+blocks back to back, as a receiver sends them in a single UDP datagram:
+
+```rust
+use libsbf::{write_frame, EndOfMeas, EndOfPVT, Messages};
+
+let (tow, wnc) = (Some(100_000), Some(2300));
+let frame = write_frame(&[
+    Messages::EndOfMeas(EndOfMeas { tow, wnc, padding: vec![] }),
+    Messages::EndOfPVT(EndOfPVT { tow, wnc, padding: vec![] }),
+])?;
+```
+
+Counts and sub-block lengths, such as `n` and `sb_length`, are written as they appear in
+the message, and blocks are written as revision 0.
+
 ## Fuzz Testing
 
 There is a fuzz test written for the base parser. To run the test do

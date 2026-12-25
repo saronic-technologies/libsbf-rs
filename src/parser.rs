@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use binrw::io::Cursor;
 use binrw::BinRead;
 
-use crate::{Header, MessageKind, Messages};
+use crate::{Header, MessageKind, Messages, BLOCK_ALIGNMENT, HEADER_LENGTH, SYNC};
 
 use crc16::*;
 
@@ -20,6 +20,10 @@ pub enum Error {
 /// UDP datagram max = 65535 bytes, minus 8-byte UDP header = 65527 byte payload.
 /// SBF messages (including their 8-byte header) must fit within this.
 pub const MAX_UDP_PAYLOAD: usize = 65527;
+
+/// Offset in a block of the first byte covered by the CRC, which follows the sync and
+/// the CRC itself.
+const CRC_DATA_START: usize = 4;
 
 /// Error type for single-datagram parsing via [`parse_datagram`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +52,6 @@ enum ParseError {
 
 type Result<T> = core::result::Result<(T, usize), ParseError>;
 
-// Constants for our parser.
-const MIN_MESSAGE_SIZE: usize = 8; // 2 sync bytes + 6 header bytes
-
 fn parse_message(input: &[u8]) -> Result<Messages> {
     // Make sure the input isn't empty
     if input.is_empty() {
@@ -60,42 +61,37 @@ fn parse_message(input: &[u8]) -> Result<Messages> {
 
     // Find the sync sequence "$@".
     let sync_index = input
-        .windows(2)
-        .position(|w| w == b"$@")
+        .windows(SYNC.len())
+        .position(|w| w == SYNC)
         .ok_or(ParseError::SyncNotFound)?;
 
     // Make sure there's enough data for sync, header, and payload.
-    if input.len() < sync_index + MIN_MESSAGE_SIZE {
+    if input.len() < sync_index + HEADER_LENGTH {
         debug!("Incomplete data, don't have enough for sync and header");
         return Err(ParseError::IncompleteData);
     }
 
     // Extract and validate the header.
-    let header_start = sync_index + 2;
-    let header_end = header_start + 6;
+    let header_start = sync_index + SYNC.len();
+    let header_end = sync_index + HEADER_LENGTH;
     let header_slice = &input[header_start..header_end];
-    let header: [u8; 6] = header_slice.try_into().unwrap();
-
-    let h = Header::read_le(&mut Cursor::new(&header)).map_err(|_| ParseError::InvalidHeader)?;
-    if h.length % 4 != 0 || h.length < 8 {
+    let h =
+        Header::read_le(&mut Cursor::new(header_slice)).map_err(|_| ParseError::InvalidHeader)?;
+    let length = usize::from(h.length);
+    if length % BLOCK_ALIGNMENT != 0 || length < HEADER_LENGTH {
         debug!("Invalid header length: {}", h.length);
         return Err(ParseError::InvalidHeader);
     }
 
     // Ensure we have the complete payload.
-    let total_size = 2 + 6 + (h.length as usize) - 8;
-    if input.len() < sync_index + total_size {
+    if input.len() < sync_index + length {
         debug!("Don't have full message.");
         return Err(ParseError::IncompleteData);
     }
 
-    // Build the message.
-    let payload_start = header_end;
-    let payload = input[payload_start..payload_start + (h.length as usize) - 8].to_vec();
-    let mut full_block = Vec::with_capacity(4 + payload.len());
-    full_block.extend_from_slice(&header[2..]);
-    full_block.extend_from_slice(&payload);
-    let crc = State::<XMODEM>::calculate(full_block.as_slice());
+    // Validate CRC (covers block_id + length + payload)
+    let block = &input[sync_index..sync_index + length];
+    let crc = State::<XMODEM>::calculate(&block[CRC_DATA_START..]);
 
     if h.crc != crc {
         debug!("Invalid CRC for {:?}", h.block_id.message_type());
@@ -107,13 +103,14 @@ fn parse_message(input: &[u8]) -> Result<Messages> {
         debug!("Unsupported Block ID: {:?}", h.block_id);
         return Ok((
             Messages::Unsupported(h.block_id.block_number()),
-            sync_index + total_size,
+            sync_index + length,
         ));
     }
 
-    let res = Messages::parse_body(msg_kind, &payload).map_err(|_| ParseError::InvalidPayload)?;
+    let res = Messages::parse_body(msg_kind, &block[HEADER_LENGTH..])
+        .map_err(|_| ParseError::InvalidPayload)?;
 
-    Ok((res, sync_index + total_size))
+    Ok((res, sync_index + length))
 }
 
 pub struct SbfParser {
@@ -188,38 +185,36 @@ impl SbfParser {
 /// }
 /// ```
 pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, DatagramError> {
-    const MIN_MESSAGE_SIZE: usize = 8; // 2 sync + 2 crc + 2 block_id + 2 length
-
-    if datagram.len() < MIN_MESSAGE_SIZE {
+    if datagram.len() < HEADER_LENGTH {
         return Err(DatagramError::Incomplete);
     }
 
     // Expect sync at start for datagrams
-    if &datagram[0..2] != b"$@" {
+    if &datagram[..SYNC.len()] != SYNC {
         return Err(DatagramError::NoSync);
     }
 
     // Parse header
-    let header_slice = &datagram[2..8];
+    let header_slice = &datagram[SYNC.len()..HEADER_LENGTH];
     let h = Header::read_le(&mut Cursor::new(header_slice))
         .map_err(|_| DatagramError::InvalidHeader)?;
 
-    if h.length % 4 != 0 || h.length < 8 {
+    let length = usize::from(h.length);
+    if length % BLOCK_ALIGNMENT != 0 || length < HEADER_LENGTH {
         return Err(DatagramError::InvalidHeader);
     }
 
-    if h.length as usize > MAX_UDP_PAYLOAD {
+    if length > MAX_UDP_PAYLOAD {
         return Err(DatagramError::ExceedsMaxUdpPayload(h.length));
     }
 
     // Check we have the full message
-    let total_len = h.length as usize;
-    if datagram.len() < total_len {
+    if datagram.len() < length {
         return Err(DatagramError::Incomplete);
     }
 
     // Validate CRC (covers block_id + length + payload)
-    let crc_data = &datagram[4..total_len];
+    let crc_data = &datagram[CRC_DATA_START..length];
     let calculated_crc = State::<XMODEM>::calculate(crc_data);
     if h.crc != calculated_crc {
         return Err(DatagramError::InvalidCrc);
@@ -231,7 +226,7 @@ pub fn parse_datagram(datagram: &[u8]) -> core::result::Result<Messages, Datagra
     }
 
     // Parse payload
-    let payload = &datagram[8..total_len];
+    let payload = &datagram[HEADER_LENGTH..length];
     let msg = Messages::parse_body(msg_kind, payload).map_err(|_| DatagramError::InvalidPayload)?;
 
     Ok(msg)

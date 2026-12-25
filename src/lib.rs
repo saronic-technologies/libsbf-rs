@@ -8,12 +8,14 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
-use binrw::{binrw, BinRead};
-
 extern crate alloc;
+
+use alloc::vec::Vec;
+use binrw::{binrw, io::Cursor, BinRead, BinResult, BinWrite};
 
 pub mod messages;
 pub mod parser;
+pub mod writer;
 
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -59,6 +61,18 @@ pub use messages::{
 
 // Re-export datagram parser
 pub use parser::{parse_datagram, DatagramError, MAX_UDP_PAYLOAD};
+
+// Re-export block and frame writers
+pub use writer::{write_block, write_frame, WriteError};
+
+/// Bytes that start every block.
+const SYNC: &[u8] = b"$@";
+
+/// Size in bytes of the sync, CRC, block ID and length, which the length field includes.
+const HEADER_LENGTH: usize = 8;
+
+/// Block lengths are a multiple of this many bytes.
+const BLOCK_ALIGNMENT: usize = 4;
 
 #[binrw]
 #[derive(Debug)]
@@ -140,10 +154,29 @@ macro_rules! define_messages {
                 }
             }
 
+            /// SBF block number, without the revision.
+            pub fn block_number(&self) -> u16 {
+                match self {
+                    $( Messages::$variant(_) => $code, )+
+                    Messages::Unsupported(block_number) => *block_number,
+                }
+            }
+
+            /// Write a supported block's payload without its trailing padding. The
+            /// caller resolves `Unsupported` before dispatching here.
+            pub(crate) fn write_body(&self) -> BinResult<Vec<u8>> {
+                let mut cursor = Cursor::new(Vec::new());
+                match self {
+                    $( Messages::$variant(m) => m.write_le(&mut cursor)?, )+
+                    Messages::Unsupported(_) => unreachable!("Unsupported is surfaced before write_body"),
+                }
+                Ok(cursor.into_inner())
+            }
+
             /// Read a supported block's payload into its `Messages` variant. The
             /// caller resolves `Unsupported` before dispatching here.
-            pub(crate) fn parse_body(kind: MessageKind, payload: &[u8]) -> binrw::BinResult<Self> {
-                let mut cursor = binrw::io::Cursor::new(payload);
+            pub(crate) fn parse_body(kind: MessageKind, payload: &[u8]) -> BinResult<Self> {
+                let mut cursor = Cursor::new(payload);
                 Ok(match kind {
                     $( MessageKind::$variant => Self::$variant($variant::read_le(&mut cursor)?), )+
                     MessageKind::Unsupported => unreachable!("Unsupported is surfaced before parse_body"),
@@ -219,5 +252,5 @@ define_messages!(
 );
 
 pub fn is_sync(bytes: &[u8; 2]) -> bool {
-    bytes == b"$@"
+    bytes == SYNC
 }
